@@ -8,6 +8,7 @@ store; fixes are proposals that need the owner's yes.
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -61,6 +62,10 @@ class WatchState:
     alerted_items: set[str] = field(default_factory=set)
     offline_alerted: bool = False
     quiet_last: datetime | None = None   # last quiet reading in the current spell
+    last_at: datetime | None = None      # last verified reading, to notice a night in between
+
+    def reset(self) -> None:
+        self.alerted_items, self.offline_alerted, self.quiet_last = set(), False, None
 
 
 class Adapter(Protocol):
@@ -110,10 +115,10 @@ def validate_baseline(baseline: object) -> dict[str, float] | None:
         raise ValueError("baseline must be an object of 'day-hour': number")
     for k, v in baseline.items():
         day, _, hour = str(k).partition("-")
-        if day not in DAYS or not hour.isdigit() or not 0 <= int(hour) <= 23:
-            raise ValueError(f"baseline key {k!r} is not like 'fri-19'")
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
-            raise ValueError(f"baseline value for {k!r} must be a non-negative number")
+        if day not in DAYS or len(hour) != 2 or not hour.isdigit() or not 0 <= int(hour) <= 23:
+            raise ValueError(f"baseline key {k!r} is not like 'fri-19' (two-digit hour)")
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+            raise ValueError(f"baseline value for {k!r} must be a finite, non-negative number")
     return baseline
 
 
@@ -129,6 +134,18 @@ def baseline_expected(baseline: dict | None, at: datetime) -> float | None:
     return expected if expected is not None and expected >= QUIET_MIN_EXPECTED else None
 
 
+def closed_between(ws: dict, a: datetime, b: datetime) -> bool:
+    """True if the restaurant was closed at some quarter hour between two readings."""
+    if b - a > timedelta(days=1):
+        return True
+    t = a.replace(second=0, microsecond=0) + timedelta(minutes=15 - a.minute % 15)
+    while t < b:
+        if not is_open(ws, t):
+            return True
+        t += timedelta(minutes=15)
+    return False
+
+
 def verified(obs: Observation, ws: dict) -> bool:
     """A signed-in reading of the right store, by name and stable ID."""
     want = ws["delivery"][obs.platform]
@@ -141,8 +158,9 @@ def evaluate(obs: Observation, ws: dict, now: datetime, state: WatchState | None
     """Turn one observation into alerts. Never acts; only proposes.
 
     Pass the same WatchState on every check so a continuing outage or quiet
-    spell is reported once, and a problem that started before opening is
-    raised at the first open check. Without a state each call stands alone.
+    spell is reported once within a day. Each opening starts fresh: the first
+    open check after a closed period reports everything still wrong, even if
+    it was reported the day before. Without a state each call stands alone.
     """
     state = state if state is not None else WatchState()
     want = ws["delivery"][obs.platform]
@@ -165,37 +183,35 @@ def evaluate(obs: Observation, ws: dict, now: datetime, state: WatchState | None
     alerts: list[Alert] = []
     open_now = is_open(ws, now)
     paused = set(obs.paused_items)
+    if not open_now or (state.last_at is not None and closed_between(ws, state.last_at, now)):
+        state.reset()
+    state.last_at = now
+    if not open_now:
+        return alerts                   # closed: offline and paused items are expected
 
     # 2. Store offline or paused during opening hours: once per outage, then a recovery note.
     down = obs.store_status in ("offline", "paused")
-    if open_now and down and not state.offline_alerted:
+    if down and not state.offline_alerted:
         alerts.append(Alert("action", "store_offline",
                             f"{obs.platform}: store is {obs.store_status} during opening hours.",
                             ProposedFix("set_store_online", want["store_name"])))
         state.offline_alerted = True
-    elif open_now and not down and state.offline_alerted:
+    elif not down and state.offline_alerted:
         alerts.append(Alert("info", "back_online", f"{obs.platform}: store is online again."))
         state.offline_alerted = False
-    elif not open_now:
-        state.offline_alerted = False   # closed is expected; re-check at the next open slot
 
-    # 3. Paused items: alert each item once, including ones paused before opening.
-    if open_now:
-        newly = sorted(paused - state.alerted_items)
-        if newly:
-            alerts.append(Alert("action", "items_paused",
-                                f"{obs.platform}: unavailable: {', '.join(newly)}.",
-                                ProposedFix("unpause_items", ", ".join(newly)), subjects=newly))
-        state.alerted_items = paused
-    else:
-        state.alerted_items &= paused   # an item unpaused overnight can alert again
+    # 3. Paused items: alert each item once a day, including ones paused before opening.
+    newly = sorted(paused - state.alerted_items)
+    if newly:
+        alerts.append(Alert("action", "items_paused",
+                            f"{obs.platform}: unavailable: {', '.join(newly)}.",
+                            ProposedFix("unpause_items", ", ".join(newly)), subjects=newly))
+    state.alerted_items = paused        # an item that comes back and is paused again alerts again
 
     # 4. Quiet compared with what is normal for this weekday and hour: once per quiet spell.
     #    A spell ends with a normal reading, at closing time, or after a long gap.
-    expected = baseline_expected(baseline, now) if open_now else None
-    if not open_now:
-        state.quiet_last = None
-    elif expected is not None and obs.orders_today is not None:
+    expected = baseline_expected(baseline, now)
+    if expected is not None and obs.orders_today is not None:
         quiet = obs.orders_today < QUIET_SHARE * expected
         if quiet and (state.quiet_last is None or now - state.quiet_last > QUIET_EPISODE_GAP):
             alerts.append(Alert("info", "quiet",

@@ -14,7 +14,8 @@
     "instagram_username": "example.kebab.demo",
     "instagram_user_id": "17800000000000001",
     "ad_account_id": "act_000000000000001",
-    "ad_account_name": "Example Kebab – Warszawa"
+    "ad_account_name": "Example Kebab – Warszawa",
+    "call_to_action": "Call now"
   },
   "google": {
     "ads_customer_id": "000-000-0000",

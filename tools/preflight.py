@@ -123,19 +123,23 @@ def _field(text: str, label: str) -> str | None:
 
 
 def _one(fields: dict, name: str, *labels: str) -> tuple[str | None, Check | None]:
+    """Exactly one line for the field (counting all its labels), with a value."""
     vals = [v for lab in labels for v in fields.get(lab, [])]
     if not vals:
         return None, Check(name, False, f"no '{labels[0]}' line in the capture; refusing to guess")
-    if any(v == "" for v in vals):
+    if len(vals) > 1:
+        return None, Check(name, False, f"'{labels[0]}' appears {len(vals)} times; the page is ambiguous")
+    if vals[0] == "":
         return None, Check(name, False, f"'{labels[0]}' is empty")
-    if len(set(vals)) > 1:
-        return None, Check(name, False, f"'{labels[0]}' has {len(set(vals))} different values; the page is ambiguous")
     return vals[0], None
 
 
 def check_format(text: str, kind: str, fields: dict, errors: list[str]) -> Check:
     if errors:
         return Check("format", False, f"{errors[0]}" + (f" (+{len(errors) - 1} more)" if len(errors) > 1 else ""))
+    repeated = sorted(k for k, v in fields.items() if len(v) > 1 and k not in ("Phone number", "Dials"))
+    if repeated:
+        return Check("format", False, f"{', '.join(repeated)} appear(s) more than once")
     declared = fields.get("Capture", [])
     if declared != [kind]:
         return Check("format", False, f"capture must declare 'Capture: {kind}' exactly once")
@@ -191,12 +195,24 @@ def check_ad_account(fields: dict, ws: dict) -> Check:
     return Check("ad_account", True, f"name and ID match ({mask(expected)})")
 
 
+def check_call_to_action(fields: dict, ws: dict) -> Check:
+    want = ws["meta"].get("call_to_action", "Call now")
+    shown, fail = _one(fields, "call_to_action", "Call to action")
+    if fail:
+        return fail
+    if shown != want:
+        return Check("call_to_action", False, f"call to action is not '{want}'")
+    return Check("call_to_action", True, want)
+
+
 def check_phone(fields: dict, ws: dict) -> Check:
-    """Every phone the capture shows (editor field and preview's Dials) must be the restaurant's."""
+    """The preview's Dials line is required; every phone shown (editor and preview) must match."""
     expected = re.sub(r"\D", "", ws["restaurant"]["phone_e164"])
+    if len(fields.get("Dials", [])) != 1:
+        return Check("phone", False, "need exactly one 'Dials' line from the ad preview, not only the editor")
+    if len(fields.get("Phone number", [])) > 1:
+        return Check("phone", False, "'Phone number' appears more than once; the page is ambiguous")
     vals = fields.get("Phone number", []) + fields.get("Dials", [])
-    if not vals:
-        return Check("phone", False, "no 'Phone number' or 'Dials' line in the capture")
     if any(not re.fullmatch(r"\+?[\d \-]+", v) for v in vals):
         return Check("phone", False, "a phone field is empty or not a number; Meta can clear it after a media swap")
     wrong = sum(1 for v in vals if re.sub(r"\D", "", v) != expected)
@@ -261,6 +277,7 @@ def run(text: str, ws: dict, kind: str, ai_generated: bool, destinations: list[s
     if kind in ("ad", "call_ad"):
         checks.append(check_ad_account(fields, ws))
     if kind == "call_ad":
+        checks.append(check_call_to_action(fields, ws))
         checks.append(check_phone(fields, ws))
     checks.append(check_ai_disclosure(boxes, required=ai_generated))
     checks.append(check_destinations(placements, destinations))

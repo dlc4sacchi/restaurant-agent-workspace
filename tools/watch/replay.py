@@ -12,20 +12,27 @@ A plain list of incidents also works; the window is then first to last capture.
 
     python3 -m tools.watch.replay tests/fixtures/wolt --workspace workspace.example.json
 
-Time rules (all local time):
+Time rules (all local time; "within" includes the end point):
 - Checks are scheduled every 15 minutes on the quarter hour. The window
-  [from, to] is inclusive, must start and end on a quarter hour, and covers
-  the scheduled slots in opening hours inside it.
-- A capture counts for a slot if it was taken within 5 minutes after the slot
-  time. A later capture still runs (and can alert) but the slot counts as failed.
-- An incident is "caught" if an alert with its code (and its item, if the staff
-  log names one) came from a capture between the incident and 5 minutes after
-  the next scheduled slot. Otherwise a later alert within 60 minutes is "late".
-  Each alert matches one incident; on-time matches are made before late ones.
-- Incidents before `from` or after `to` are not scored.
-- Quiet incidents are only scored when the baseline covers the next slot.
-  Otherwise they are "not evaluable" and left out of the recall denominator.
-- Quiet alerts are once per quiet spell, so log one quiet incident per spell.
+  [from, to] must start and end on a quarter hour and covers the scheduled
+  slots in opening hours inside it.
+- A capture counts for a slot if it was taken within 5 minutes after the slot.
+  A later capture still runs (and can alert) but the slot counts as failed.
+- An incident's "next check" is the next scheduled slot in opening hours at or
+  after it; for an incident near closing that is the first check of the next
+  opening. It is "caught" if a matching alert (same code, and the same item if
+  staff name one) came from a capture between the incident and 5 minutes after
+  that check, or if that check still showed the problem and the owner had
+  already been alerted about it before the incident time. A matching alert
+  within 60 minutes after the next check is "late"; none is "missed".
+- Each alert matches one incident per item it names; on-time matches are made
+  before late ones.
+- Incidents outside [from, to] are not scored. A store_offline or quiet
+  incident while the restaurant is closed is not scored either: closed is
+  expected.
+- Quiet incidents are only scored when the baseline covers the next check's
+  hour; otherwise they are "not evaluable" and left out of recall. Quiet
+  alerts are once per quiet spell, so log one quiet incident per spell.
 - Without a staff log, recall and false alerts are not evaluated.
 """
 from __future__ import annotations
@@ -53,6 +60,15 @@ def _floor(t: datetime) -> datetime:
 def _next_slot(t: datetime) -> datetime:
     f = _floor(t)
     return f if f == t else f + CHECK_INTERVAL
+
+
+def next_open_check(ws: dict, t: datetime) -> datetime | None:
+    s = _next_slot(t)
+    for _ in range(8 * 96):
+        if is_open(ws, s):
+            return s
+        s += CHECK_INTERVAL
+    return None
 
 
 def load_snapshots(folder: Path) -> list[tuple[datetime, str, str]]:
@@ -88,6 +104,8 @@ def load_log(path: Path, ws: dict) -> dict | None:
             raise ValueError(f"{path.name}: incident {n} needs 'at'")
         if i.get("code") not in INCIDENT_CODES:
             raise ValueError(f"{path.name}: incident {n} has an unknown code; use one of {INCIDENT_CODES}")
+        if "item" in i and (i["code"] != "items_paused" or not isinstance(i["item"], str)):
+            raise ValueError(f"{path.name}: incident {n}: 'item' is only for items_paused and must be text")
         incidents.append({**i, "at": t(i["at"], f"incident {n} 'at'")})
     out = {"from": t(log["from"], "'from'") if log.get("from") else None,
            "to": t(log["to"], "'to'") if log.get("to") else None,
@@ -110,21 +128,35 @@ def replay(folder: Path, ws: dict, platform: str = "wolt", baseline: dict | None
         raise ValueError(f"no captures in {folder} and no staff-log window to score against")
 
     state = WatchState()
+    first_alert: dict[tuple[str, str | None], datetime] = {}   # active problem -> when the owner was told
     on_time: dict[datetime, dict] = {}
     runs, duplicates, late_runs = [], [], []
     for at, name, text in snaps:
         slot = _floor(at)
-        if at - slot < GRACE and slot in on_time:
+        if at - slot <= GRACE and slot in on_time:
             duplicates.append(name)     # one reading per scheduled slot
             continue
         obs = adapter.read(text)
         alerts = evaluate(obs, ws, at, state, baseline)
         if audit:
             audit.write(at, obs, alerts, ws)
-        run = {"at": at, "verified": verified(obs, ws),
-               "reason": alerts[0].code if not verified(obs, ws) and alerts else "", "alerts": alerts}
+        ok = verified(obs, ws)
+        if ok and is_open(ws, at):
+            active = {("items_paused", i) for i in obs.paused_items}
+            if obs.store_status in ("offline", "paused"):
+                active.add(("store_offline", None))
+            if state.quiet_last == at:
+                active.add(("quiet", None))
+            for a in alerts:
+                for subject in a.subjects or [None]:
+                    first_alert.setdefault((a.code, subject), at)
+            first_alert = {k: v for k, v in first_alert.items() if k in active}
+        elif ok:
+            first_alert = {}
+        run = {"at": at, "verified": ok, "alerts": alerts, "known": dict(first_alert) if ok else {},
+               "reason": alerts[0].code if not ok and alerts else ""}
         runs.append(run)
-        if at - slot < GRACE:
+        if at - slot <= GRACE:
             on_time[slot] = run
         else:
             late_runs.append(name)
@@ -145,10 +177,10 @@ def score(runs: list[dict], on_time: dict, ws: dict, start: datetime, end: datet
     missing = [s for s in expected if s not in on_time]
     failed = [(s, on_time[s]["reason"]) for s in expected if s in on_time and not on_time[s]["verified"]]
 
-    in_window = [(r["at"], a) for r in runs if start <= r["at"] < end + GRACE for a in r["alerts"]]
+    in_window = [(r["at"], a) for r in runs if start <= r["at"] <= end + GRACE for a in r["alerts"]]
     rep = {
         "window": [start.isoformat(), end.isoformat()],
-        "checks": sum(1 for r in runs if start <= r["at"] < end + GRACE),
+        "checks": sum(1 for r in runs if start <= r["at"] <= end + GRACE),
         "scheduled_open_checks": len(expected),
         "verified_open_checks": len(ok),
         "readable_share": len(ok) / len(expected) if expected else 0.0,
@@ -161,48 +193,72 @@ def score(runs: list[dict], on_time: dict, ws: dict, start: datetime, end: datet
     }
     if log is None:
         rep.update(incidents=None, caught_by_next_check=None, caught_late=[], missed=[], unevaluable=[],
-                   outside_window=0, false_alerts=[])
+                   outside_window=0, outside_hours=[], false_alerts=[])
         return rep
 
-    def fits(inc, a):
-        return a.code == inc["code"] and ("item" not in inc or inc["item"] in a.subjects)
-
-    scored, unevaluable = [], []
+    scored, unevaluable, outside_hours = [], [], []
     for inc in log["incidents"]:
         if not start <= inc["at"] <= end:
             continue
-        label = f"{inc['code']} @ {inc['at'].isoformat()}"
-        if inc["code"] == "quiet" and baseline_expected(baseline, _next_slot(inc["at"])) is None:
+        label = f"{inc['code']} @ {inc['at'].isoformat()}" + (f" ({inc['item']})" if "item" in inc else "")
+        if inc["code"] in ("store_offline", "quiet") and not is_open(ws, inc["at"]):
+            outside_hours.append(label)
+            continue
+        nxt = next_open_check(ws, inc["at"])
+        if inc["code"] == "quiet" and (nxt is None or baseline_expected(baseline, nxt) is None):
             unevaluable.append(label + " (no baseline for that hour)")
             continue
-        scored.append((inc, label))
+        scored.append((inc, label, nxt))
 
-    used: set[int] = set()
+    # Each alert can be used once per item it names (or once, if it names none).
+    capacity = [set(a.subjects) if a.subjects else {None} for _, a in in_window]
+    original = [len(c) for c in capacity]
+
+    def take(inc, lo, hi) -> bool:
+        for k, (at, a) in enumerate(in_window):
+            if a.code != inc["code"] or not lo <= at <= hi:
+                continue
+            item = inc.get("item")
+            if item is not None and item in capacity[k]:
+                capacity[k].discard(item)
+                return True
+            if item is None and capacity[k]:
+                capacity[k].pop()
+                return True
+        return False
+
+    used_known: set = set()
+
+    def already_known(inc, nxt) -> bool:
+        run = on_time.get(nxt)
+        if not run:
+            return False
+        for (code, item), told in run["known"].items():
+            key = (nxt, code, item)
+            if (code == inc["code"] and inc.get("item") in (None, item) and told < inc["at"]
+                    and key not in used_known):
+                used_known.add(key)
+                return True
+        return False
+
     outcome: dict[int, str] = {}
-    for n, (inc, _) in enumerate(scored):        # on-time matches first
-        deadline = _next_slot(inc["at"]) + GRACE
-        hit = next((k for k, (at, a) in enumerate(in_window)
-                    if k not in used and inc["at"] <= at < deadline and fits(inc, a)), None)
-        if hit is not None:
-            used.add(hit)
+    for n, (inc, _, nxt) in enumerate(scored):                 # on time first
+        if nxt is not None and (take(inc, inc["at"], nxt + GRACE) or already_known(inc, nxt)):
             outcome[n] = "caught"
-    for n, (inc, _) in enumerate(scored):        # then late ones, within a limit
-        if n in outcome:
-            continue
-        hit = next((k for k, (at, a) in enumerate(in_window)
-                    if k not in used and inc["at"] <= at <= inc["at"] + LATE_LIMIT and fits(inc, a)), None)
-        if hit is not None:
-            used.add(hit)
-        outcome[n] = "late" if hit is not None else "missed"
+    for n, (inc, _, nxt) in enumerate(scored):                 # then late, within a limit
+        if n not in outcome:
+            late = nxt is not None and take(inc, inc["at"], nxt + LATE_LIMIT)
+            outcome[n] = "late" if late else "missed"
 
     false_alerts = [f"{a.code} @ {at.isoformat()}" for k, (at, a) in enumerate(in_window)
-                    if k not in used and a.code in INCIDENT_CODES]
+                    if a.code in INCIDENT_CODES and len(capacity[k]) == original[k]]
     rep.update(incidents=len(scored),
                caught_by_next_check=sum(1 for v in outcome.values() if v == "caught"),
                caught_late=[scored[n][1] for n, v in sorted(outcome.items()) if v == "late"],
                missed=[scored[n][1] for n, v in sorted(outcome.items()) if v == "missed"],
                unevaluable=unevaluable,
                outside_window=sum(1 for i in log["incidents"] if not start <= i["at"] <= end),
+               outside_hours=outside_hours,
                false_alerts=false_alerts)
     return rep
 
@@ -239,7 +295,8 @@ def main(argv: list[str] | None = None) -> int:
           f"late: {len(rep['caught_late'])}  missed: {len(rep['missed'])}  "
           f"not evaluable: {len(rep['unevaluable'])}  false alerts: {len(rep['false_alerts'])}")
     for label, items in (("LATE", rep["caught_late"]), ("MISSED", rep["missed"]),
-                         ("N/A", rep["unevaluable"]), ("FALSE", rep["false_alerts"])):
+                         ("N/A", rep["unevaluable"]), ("CLOSED", rep["outside_hours"]),
+                         ("FALSE", rep["false_alerts"])):
         for m in items:
             print(f"{label:<7} {m}")
     return 0

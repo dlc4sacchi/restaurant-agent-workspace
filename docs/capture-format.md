@@ -13,9 +13,9 @@ Facebook Page: Example Kebab           # or "Post to:" in the post composer; exa
 Page ID: 100000000000001               # required; digits only
 Instagram account: @example.kebab.demo # required when Instagram is selected
 Ad account: Example Kebab – Warszawa (PLN) · 000000000000001   # ads only: exact name, one ID
-Call to action: Call now               # ads only
+Call to action: Call now               # call ads: must equal meta.call_to_action
 Phone number: +48 000 000 000          # call ads: editor field
-Dials: +48 000 000 000                 # call ads: preview; every phone shown must match
+Dials: +48 000 000 000                 # call ads: required, from the preview; every phone shown must match
 [x] AI-generated                       # the checkbox state, on its own line
 Placements: Facebook, Instagram        # or a line with only platform names
 Caption: "Friday special"              # JSON-quoted, one line, never used for any check
@@ -25,7 +25,7 @@ Rules the checker enforces:
 
 - Every non-empty line must be one of the forms above. Any other line stops the check, so stray page text can't slip in.
 - Each field is read from its own line. An empty value stays empty and never borrows the next line.
-- A field that appears twice with different values, two disclosure checkboxes or two placement lines stop the check as ambiguous.
+- A field that appears twice, even with the same value, two disclosure checkboxes or two placement lines stop the check as ambiguous. The one exception is that a call ad may show the editor's `Phone number` once and the preview's `Dials` once; both must match.
 - Fields that don't belong to the declared type stop the check, so a call ad can't be checked as a post.
 - Free text is stored with `caption_line()` in `preflight.py`: JSON-quoted on one line, with newlines escaped. An unquoted caption stops the check, which catches a writer that pasted a multi-line caption where a second line could look like a checkbox.
 - Output names the field that failed and shows IDs and phone numbers only as their last four digits. It never repeats names, handles or full IDs from the capture.
@@ -44,8 +44,8 @@ Unavailable items (1)
 ```
 
 - A login form anywhere in the text means the session expired, even if an old dashboard is still visible behind it.
-- A verification-code prompt with a Verify button means 2FA. A passing mention of "verification code" doesn't.
-- Each field must appear on exactly one line. A second line, even with the same value, makes the reading unusable, as do a missing field, an unknown status, a non-numeric count, or an unavailable-items list that is missing, doubled or shorter than its header says.
+- A verification-code prompt with a Verify button means 2FA. Any other mention of a verification code isn't reported as 2FA; it is a line outside the format, so the reading isn't used.
+- Every line must be one of the forms above, and each field must appear on exactly one line. A second header or field line (even with the same value), a `Loading…` line, a verification prompt without its button, a list item outside the list, a missing field, an unknown status, a non-numeric count, a rating outside 0 to 5, or an unavailable-items list that is missing, doubled or shorter than its header says makes the reading unusable.
 - An unusable reading is reported with a reason code such as `duplicate_orders` or `unrecognised_status`, never with the page's own text.
 
 File names are the check time in the restaurant's local time: `2026-11-20T18-15.txt`. The scoring rules for replays are at the top of `tools/watch/replay.py`. The fixtures in `tests/fixtures/` are synthetic examples of this format, not recordings of a real store.

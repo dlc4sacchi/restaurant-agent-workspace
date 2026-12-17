@@ -70,7 +70,9 @@ class Adapter(unittest.TestCase):
         self.assertEqual(read(text("2026-11-20T19-00_2fa.txt")).session, "2fa")
 
     def test_footer_mentioning_verification_code_is_not_2fa(self):
-        self.assertEqual(read(DASH + "\nHelp with your verification code").session, "ok")
+        # Not a 2FA prompt, and not part of the capture format either, so the reading isn't used.
+        o = read(DASH + "\nHelp with your verification code")
+        self.assertEqual((o.session, o.reason), ("unknown", "unexpected_line"))
 
     def test_unknown_page(self):
         self.assertEqual(read("Something went wrong").session, "unknown")
@@ -85,6 +87,11 @@ class Adapter(unittest.TestCase):
             "two item lists": PAUSED + "\nUnavailable items (1)\n- Pizza",
             "valid count plus loading count": DASH + "\nOrders today: Loading",
             "identical duplicate line": DASH + "\nOrders today: 31",
+            "second header": DASH + "\nWolt Merchant",
+            "list item after a blank line": DASH.rstrip() + "\n\n- Falafel wrap",
+            "verification prompt without a button": DASH + "\nEnter the verification code\nLoading…",
+            "loading line": DASH + "\nLoading…",
+            "rating out of range": DASH.replace("Rating: 4.6", "Rating: 87"),
         }
         for name, t in cases.items():
             self.assertEqual(read(t).session, "unknown", name)
@@ -142,6 +149,16 @@ class Rules(unittest.TestCase):
         s, base = WatchState(), {"fri-18": 200}
         seen = [codes(evaluate(read(DASH), WS, datetime(2026, 11, 20, 18, 15 * i), s, base)) for i in range(4)]
         self.assertEqual(seen, [["quiet"], [], [], []])
+
+    def test_outage_continuing_into_the_next_opening_alerts_again(self):
+        s = WatchState()
+        self.assertEqual(codes(evaluate(read(OFFLINE_ONLY), WS, datetime(2026, 11, 20, 22, 45), s)), ["store_offline"])
+        self.assertEqual(codes(evaluate(read(OFFLINE_ONLY), WS, datetime(2026, 11, 21, 10, 0), s)), ["store_offline"])
+
+    def test_item_still_paused_next_morning_is_reported_again(self):
+        s = WatchState()
+        evaluate(read(PAUSED), WS, datetime(2026, 11, 20, 22, 45), s)
+        self.assertEqual(codes(evaluate(read(PAUSED), WS, datetime(2026, 11, 21, 10, 0), s)), ["items_paused"])
 
 
 class Hours(unittest.TestCase):
@@ -317,6 +334,52 @@ class Replay(unittest.TestCase):
         self.assertEqual((r["incidents"], r["caught_by_next_check"], len(r["caught_late"]), r["missed"]),
                          (3, 2, 1, []))
         self.assertEqual(r["false_alerts"], [])
+
+    def test_capture_exactly_five_minutes_late_counts(self):
+        r = run_replay([("2026-11-20T18-00", DASH), ("2026-11-20T18-20", PAUSED)],
+                       window("18:00", "18:15", [("18:14", "items_paused")]))
+        self.assertEqual((r["verified_open_checks"], r["caught_by_next_check"]), (2, 1))
+
+    def test_problem_alerted_before_the_staff_log_counts_as_caught(self):
+        r = run_replay([("2026-11-20T17-45", OFFLINE_ONLY), ("2026-11-20T18-00", OFFLINE_ONLY)],
+                       window("18:00", "18:00", [("18:00", "store_offline")]))
+        self.assertEqual((r["caught_by_next_check"], r["missed"]), (1, []))
+
+    def test_incident_near_closing_is_scored_at_the_next_opening(self):
+        r = run_replay([("2026-11-20T22-45", DASH), ("2026-11-21T10-00", OFFLINE_ONLY)],
+                       {"from": "2026-11-20T22:45", "to": "2026-11-21T10:00",
+                        "incidents": [{"at": "2026-11-20T22:50", "code": "store_offline"}]})
+        self.assertEqual((r["caught_by_next_check"], r["false_alerts"]), (1, []))
+
+    def test_outage_on_both_sides_of_closing_is_two_incidents(self):
+        r = run_replay([("2026-11-20T22-45", OFFLINE_ONLY), ("2026-11-21T10-00", OFFLINE_ONLY)],
+                       {"from": "2026-11-20T22:45", "to": "2026-11-21T10:00",
+                        "incidents": [{"at": "2026-11-20T22:45", "code": "store_offline"},
+                                      {"at": "2026-11-21T10:00", "code": "store_offline"}]})
+        self.assertEqual((r["caught_by_next_check"], r["missed"]), (2, []))
+
+    def test_offline_while_closed_is_not_scored(self):
+        r = run_replay([("2026-11-20T22-45", DASH), ("2026-11-21T10-00", DASH)],
+                       {"from": "2026-11-20T22:45", "to": "2026-11-21T10:00",
+                        "incidents": [{"at": "2026-11-21T02:00", "code": "store_offline"}]})
+        self.assertEqual((r["incidents"], len(r["outside_hours"]), r["missed"]), (0, 1, []))
+
+    def test_late_limit_counts_from_the_next_check(self):
+        r = run_replay([("2026-11-20T18-00", DASH), ("2026-11-20T19-10", OFFLINE_ONLY)],
+                       window("18:00", "19:15", [("18:01", "store_offline")]))
+        self.assertEqual((len(r["caught_late"]), r["false_alerts"]), (1, []))
+
+    def test_one_alert_naming_two_items_matches_both(self):
+        two = PAUSED.replace("items (1)", "items (2)").rstrip() + "\n- Soup"
+        r = run_replay([("2026-11-20T18-00", DASH), ("2026-11-20T18-15", two)],
+                       window("18:00", "18:15", [("18:10", "items_paused", {"item": "Soup"}),
+                                                 ("18:10", "items_paused", {"item": "Falafel wrap"})]))
+        self.assertEqual((r["caught_by_next_check"], r["missed"]), (2, []))
+
+    def test_baseline_needs_two_digit_hours_and_finite_numbers(self):
+        for bad in ({"fri-9": 20}, {"fri-18": float("nan")}, {"fri-18": float("inf")}):
+            with self.assertRaises(ValueError):
+                run_replay([("2026-11-20T18-00", DASH)], [], bad)
 
     def test_bad_folders_raise(self):
         with self.assertRaises(FileNotFoundError):

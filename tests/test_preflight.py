@@ -201,6 +201,16 @@ class StrictFormat(unittest.TestCase):
         with self.assertRaises(ConfigError):
             run(CALL, bad, "call_ad", True, ["Facebook", "Instagram"])
 
+    def test_call_ad_needs_the_call_action(self):
+        self.assertFalse(checks(CALL.replace("Call now", ""), "call_ad")["call_to_action"].ok)
+        self.assertFalse(checks(CALL.replace("Call now", "Send message"), "call_ad")["call_to_action"].ok)
+
+    def test_call_ad_needs_the_preview_phone_not_only_the_editor(self):
+        self.assertFalse(checks(CALL.replace("Dials:", "Phone number:"), "call_ad")["phone"].ok)
+
+    def test_repeated_field_stops_even_with_the_same_value(self):
+        self.assertFalse(go(POST + "\nPage ID: 100000000000001"))
+
 
 class Diagnostics(unittest.TestCase):
     FOREIGN = ("Other Restaurant", "999111222333444", "@other.handle", "000000000000777", "Unrelated Ad")

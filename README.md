@@ -66,10 +66,11 @@ The captures and the incident log in `tests/fixtures/` were written for these te
 
 The full rules are at the top of `tools/watch/replay.py`. In short:
 
-- Checks are scheduled every 15 minutes on the quarter hour, and only slots in opening hours inside the staff log's window count. A capture taken more than 5 minutes late, a missing capture, an expired login, a 2FA prompt, a half-loaded page or the wrong store counts as a failed check.
+- Checks are scheduled every 15 minutes on the quarter hour, and only slots in opening hours inside the staff log's window count. A missing capture, one taken more than 5 minutes late, an expired login, a 2FA prompt, a half-loaded page or the wrong store counts as a failed check.
 - Two captures in one slot count once. Checks after closing don't count.
-- An incident is "caught" if a matching alert (same code, same item when staff name one) came by the next scheduled check. A matching alert within an hour after that is "late"; none is "missed". Each alert matches one incident, and on-time matches are made first.
-- Restaurant alerts that no incident explains are false alerts. Failed checks are reported separately, not as false alerts. An outage or quiet spell is one alert, so staff log it once.
+- An incident's next check is the next scheduled check in opening hours, so a problem logged just before closing is scored at the first check of the next opening. It is "caught" if a matching alert (same code, same item when staff name one) came by that check, or if that check still showed the problem and the owner had already been told before staff logged it. A matching alert within an hour after the next check is "late"; none is "missed".
+- Each alert can match one incident per item it names, and on-time matches are made first. Restaurant alerts that no incident explains are false alerts. Failed checks are reported separately.
+- A store that's offline while closed isn't an incident. Each opening starts fresh, so anything still wrong at the first open check is reported again; within a day, an outage or quiet spell is one alert.
 - Without a staff log, recall and false alerts are not evaluated. A quiet incident in an hour the order baseline doesn't cover is "not evaluable" and left out of recall.
 - `tests/test_watch.py::Replay::test_complete_synthetic_week` checks the scoring on a synthetic week: 364 scheduled checks with 11 missing captures, 6 failed readings and 3 incidents (two caught on time, one late because the next capture was missing).
 
