@@ -4,6 +4,10 @@ These are sanitized versions of the workspace rules I use with restaurant client
 
 I run the online side of three Warsaw restaurants (social posts, Meta and Google ads, menu prices and delivery-app listings) with Claude Code and Codex driving a real signed-in browser. Each restaurant has its own private workspace with account IDs, prices and owner details. This repo copies their structure, rules, skills and learnings with real names, IDs, prices, phone numbers, dates and logins removed. The `tools/` folder is new: it turns rules my agents follow as written instructions into code with tests.
 
+![Demo: preflight stops on the wrong Page, passes on the right one, stops on a reset AI disclosure; then the Wolt replay and the test suite](docs/demo/demo.gif)
+
+The demo is rendered by `docs/demo/make_demo.py` from the real output of the commands it shows, run on the synthetic captures in `tests/fixtures/`.
+
 ## What's in it
 
 | Path | What it is |
