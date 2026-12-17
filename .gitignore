@@ -1,0 +1,8 @@
+workspace.json
+browser/sites.md
+*.env
+.env*
+temp/
+__pycache__/
+*.pyc
+audit*.jsonl

@@ -1,0 +1,4 @@
+[
+  {"at": "2026-11-20T18:10", "code": "items_paused", "note": "Kitchen ran out of falafel and paused the item on the tablet."},
+  {"at": "2026-11-20T18:25", "code": "store_offline", "note": "Tablet lost Wi-Fi; store went offline on Wolt."}
+]

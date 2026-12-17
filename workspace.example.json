@@ -1,0 +1,42 @@
+{
+  "$comment": "Copy to workspace.json and fill in. workspace.json is gitignored. This file is the single source of truth for which accounts an agent may touch.",
+  "restaurant": {
+    "name": "Example Kebab",
+    "city": "Warsaw",
+    "timezone": "Europe/Warsaw",
+    "currency": "PLN",
+    "phone_e164": "+48000000000"
+  },
+  "meta": {
+    "business_id": "000000000000000",
+    "page_name": "Example Kebab",
+    "page_id": "100000000000001",
+    "instagram_username": "examplekebab",
+    "instagram_user_id": "17800000000000001",
+    "ad_account_id": "act_000000000000001"
+  },
+  "google": {
+    "ads_customer_id": "000-000-0000",
+    "business_profile_name": "Example Kebab"
+  },
+  "delivery": {
+    "wolt": { "store_name": "Example Kebab", "store_id": "wolt-store-id" },
+    "uber_eats": { "store_name": "Example Kebab", "store_id": "uber-store-id" },
+    "pyszne": { "store_name": "Example Kebab", "store_id": "pyszne-store-id" },
+    "glovo": { "store_name": "Example Kebab", "store_id": "glovo-store-id" },
+    "bolt_food": { "store_name": "Example Kebab", "store_id": "bolt-store-id" }
+  },
+  "opening_hours": {
+    "mon": ["10:00", "23:00"],
+    "tue": ["10:00", "23:00"],
+    "wed": ["10:00", "23:00"],
+    "thu": ["10:00", "23:00"],
+    "fri": ["10:00", "23:00"],
+    "sat": ["10:00", "23:00"],
+    "sun": ["10:00", "23:00"]
+  },
+  "approval": {
+    "requires_owner_yes": ["publish", "schedule", "reply", "message", "ad_change", "budget_change", "price_change", "menu_change", "hours_change"],
+    "never": ["logout", "password_change", "2fa_change", "billing_change", "payout_change"]
+  }
+}

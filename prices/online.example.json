@@ -1,0 +1,7 @@
+{
+  "currency": "PLN",
+  "updatedAt": "YYYY-MM-DD",
+  "note": "Delivery prices can differ from in-store prices to cover commission and discounts. Record the owner's rule here.",
+  "platforms": { "wolt": {}, "uber_eats": {}, "pyszne": {}, "glovo": {}, "bolt_food": {} },
+  "items": []
+}

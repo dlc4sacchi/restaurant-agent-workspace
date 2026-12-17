@@ -1,0 +1,13 @@
+{
+  "currency": "PLN",
+  "updatedAt": "YYYY-MM-DD",
+  "source": "Where these prices were read from, e.g. the approved menu board",
+  "items": [
+    { "name": "Kebab wrap", "sizes": { "small": 0, "large": 0 } },
+    { "name": "Kebab box", "sizes": { "regular": 0 } }
+  ],
+  "options": [
+    { "group": "Bread", "choices": [{ "name": "tortilla", "price": 0 }, { "name": "pita", "price": 0 }] },
+    { "group": "Meat", "choices": [{ "name": "chicken", "price": 0 }, { "name": "beef", "price": 0 }] }
+  ]
+}

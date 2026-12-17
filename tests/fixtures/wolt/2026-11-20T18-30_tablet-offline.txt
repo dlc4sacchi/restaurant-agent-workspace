@@ -1,0 +1,7 @@
+Wolt Merchant
+Venue: Example Kebab
+Store status: Offline
+Orders today: 34
+Rating: 4.6
+Unavailable items (1)
+- Falafel wrap

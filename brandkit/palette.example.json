@@ -1,0 +1,5 @@
+{
+  "policy": "Starting points. Extend the palette to suit the photo, story or display.",
+  "core": { "ink": "#2B2B2A", "paper": "#FAF3E6", "accent": "#C8102E", "fresh": "#7DB500" },
+  "contrast_min": 4.5
+}

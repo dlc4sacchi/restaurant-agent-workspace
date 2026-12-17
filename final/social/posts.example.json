@@ -1,0 +1,12 @@
+[
+  {
+    "published_at": "YYYY-MM-DD_HH-mm-ss",
+    "destinations": ["facebook", "instagram"],
+    "kind": "photo",
+    "file": "backlog/YYYY-MM-DD_HH-mm-ss.jpg",
+    "facebook_id": null,
+    "instagram_permalink": null,
+    "approved_by_owner": true,
+    "preflight": "passed"
+  }
+]

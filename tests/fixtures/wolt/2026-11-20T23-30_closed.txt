@@ -1,0 +1,6 @@
+Wolt Merchant
+Venue: Example Kebab
+Store status: Offline
+Orders today: 77
+Rating: 4.6
+Unavailable items (0)
