@@ -1,29 +1,34 @@
 # Capture format
 
-The checks in `tools/` don't read screenshots or HTML. Before running them, the agent reads the page as text (an accessibility snapshot or `document.body.innerText`) and writes the values it needs into a small capture file, one labelled value per line. The checks then compare that file with `workspace.json`.
+The checks in `tools/` don't read screenshots or HTML. Before running them, the agent reads the page as text (an accessibility snapshot or `document.body.innerText`) and writes the values it needs into a small capture file. The checks then compare that file with `workspace.json`.
 
-The capture step is done by the agent in the browser and isn't part of this repository. That's where the remaining risk lies: if the agent copies the wrong value into the capture, the check compares the wrong value. The format is strict so that a missing, empty or doubled value stops the check instead of passing it.
-
-## Rules the checks enforce
-
-- One value per line, as `Label: value`. An empty value stays empty; it never borrows the next line.
-- A label that appears twice with different values is ambiguous and stops the check.
-- Checkboxes are read only from their own line (`[x] AI-generated`). The same words inside a caption don't count.
-- Placements are read only from a `Placements:` line or a line containing nothing but platform names. A platform named in a caption doesn't count, and the selected set must equal the requested set exactly.
+The capture step is done by the agent in the browser and isn't part of this repository. That's where the remaining risk lies: if the agent copies the wrong value into the capture, the check compares the wrong value. The format is strict so that a missing, empty, doubled or unexpected value stops the check instead of passing it.
 
 ## Meta post or ad (`tools/preflight.py`)
 
 ```
-Post to: Example Kebab                 # or "Facebook Page:" on an ad preview
-Page ID: 100000000000001               # required
+Capture: call_ad                       # post | ad | call_ad; must match --kind
+Ad preview                             # optional header: Create post, Ad preview, Ad Centre, Preview
+Facebook Page: Example Kebab           # or "Post to:" in the post composer; exact name
+Page ID: 100000000000001               # required; digits only
 Instagram account: @example.kebab.demo # required when Instagram is selected
-Ad account: Example Kebab – Warszawa (PLN) · 000000000000001   # ads only; exactly one ID
+Ad account: Example Kebab – Warszawa (PLN) · 000000000000001   # ads only: exact name, one ID
+Call to action: Call now               # ads only
 Phone number: +48 000 000 000          # call ads: editor field
 Dials: +48 000 000 000                 # call ads: preview; every phone shown must match
-[x] AI-generated
-Placements: Facebook, Instagram
-Caption: free text, never used for any check
+[x] AI-generated                       # the checkbox state, on its own line
+Placements: Facebook, Instagram        # or a line with only platform names
+Caption: "Friday special"              # JSON-quoted, one line, never used for any check
 ```
+
+Rules the checker enforces:
+
+- Every non-empty line must be one of the forms above. Any other line stops the check, so stray page text can't slip in.
+- Each field is read from its own line. An empty value stays empty and never borrows the next line.
+- A field that appears twice with different values, two disclosure checkboxes or two placement lines stop the check as ambiguous.
+- Fields that don't belong to the declared type stop the check, so a call ad can't be checked as a post.
+- Free text is stored with `caption_line()` in `preflight.py`: JSON-quoted on one line, with newlines escaped. An unquoted caption stops the check, which catches a writer that pasted a multi-line caption where a second line could look like a checkbox.
+- Output names the field that failed and shows IDs and phone numbers only as their last four digits. It never repeats names, handles or full IDs from the capture.
 
 ## Wolt dashboard (`tools/watch/wolt.py`)
 
@@ -38,6 +43,9 @@ Unavailable items (1)
 - Falafel wrap                         # the count in the header must match the list
 ```
 
-A login form anywhere in the text means the session expired, even if an old dashboard is still visible behind it. A verification-code prompt with a Verify button means 2FA. Anything else that's incomplete, such as a missing field, an unknown status or a list still loading, is reported as unreadable with the reason.
+- A login form anywhere in the text means the session expired, even if an old dashboard is still visible behind it.
+- A verification-code prompt with a Verify button means 2FA. A passing mention of "verification code" doesn't.
+- Each field must appear on exactly one line. A second line, even with the same value, makes the reading unusable, as do a missing field, an unknown status, a non-numeric count, or an unavailable-items list that is missing, doubled or shorter than its header says.
+- An unusable reading is reported with a reason code such as `duplicate_orders` or `unrecognised_status`, never with the page's own text.
 
-File names are the check time in the restaurant's local time: `2026-11-20T18-15.txt`. The fixtures in `tests/fixtures/` are synthetic examples of this format, not recordings of a real store.
+File names are the check time in the restaurant's local time: `2026-11-20T18-15.txt`. The scoring rules for replays are at the top of `tools/watch/replay.py`. The fixtures in `tests/fixtures/` are synthetic examples of this format, not recordings of a real store.

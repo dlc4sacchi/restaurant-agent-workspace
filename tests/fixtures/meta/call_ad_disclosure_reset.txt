@@ -1,3 +1,4 @@
+Capture: call_ad
 Ad preview
 Facebook Page: Example Kebab
 Page ID: 100000000000001

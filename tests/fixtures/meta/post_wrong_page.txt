@@ -1,8 +1,9 @@
+Capture: post
 Create post
 Post to: Other Restaurant
 Page ID: 100000000000999
 Facebook  Instagram
 Instagram account: @example.kebab.demo
-Caption: Friday special, two wraps and fries
+Caption: "Friday special, two wraps and fries"
 [x] AI-generated
 Preview

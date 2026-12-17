@@ -15,7 +15,7 @@ Run on a schedule during opening hours, every 15 minutes. Each run:
    - store offline or paused during opening hours → one alert with a proposed "set store online", then a note when it's back
    - unavailable items not yet reported, including ones paused before opening → alert with a proposed "unpause items"
    - orders far below what's normal for this weekday and hour → info alert
-6. Append the reading and any alerts to the audit log (JSON Lines).
+6. Append the reading and any alerts to the audit log (JSON Lines, kept private). A rejected reading is logged as a reason code only.
 7. Proposed fixes are dry-run. Only the owner can approve one. After a yes, follow the browser skill's identity rules before clicking anything.
 
 Outside opening hours an offline store is normal and produces no alert.

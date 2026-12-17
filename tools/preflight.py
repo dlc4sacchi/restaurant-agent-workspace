@@ -2,10 +2,13 @@
 """Pre-publish identity and content checks for Meta posts and ads.
 
 Agents read pages as text, not screenshots, and write what they read into a
-capture file with one labelled value per line (see docs/capture-format.md).
-This script compares that capture with workspace.json and says GO or STOP.
-It never clicks anything. GO only means "show the preview to the owner"; the
-owner still approves every post, ad and budget.
+capture file with a strict format (see docs/capture-format.md). This script
+compares that capture with workspace.json and says GO or STOP. It never clicks
+anything. GO only means "show the preview to the owner"; the owner still
+approves every post, ad and budget.
+
+Output never repeats names, handles or full IDs from the capture: mismatches
+are reported by field, with IDs shortened to their last four digits.
 
 Usage:
     python3 tools/preflight.py --workspace workspace.json --kind post \
@@ -24,7 +27,12 @@ from pathlib import Path
 
 KINDS = ("post", "ad", "call_ad")
 PLATFORMS = ("Facebook", "Instagram", "Messenger", "Threads", "WhatsApp", "Audience Network")
+LABELS = ("Capture", "Post to", "Facebook Page", "Page ID", "Instagram account", "Ad account",
+          "Call to action", "Phone number", "Dials", "Caption", "Placements")
+HEADERS = ("Create post", "Ad preview", "Ad Centre", "Preview")
 DISCLOSURE = r"(?:AI[- ]generated|Made with AI|AI info)"
+AD_ONLY = ("Ad account", "Call to action", "Phone number", "Dials")
+CALL_ONLY = ("Phone number", "Dials", "Call to action")
 
 
 @dataclass
@@ -39,148 +47,187 @@ class ConfigError(ValueError):
 
 
 def mask(value: str) -> str:
-    """Show only the last four digits of an ID or phone number in output."""
-    d = _digits(value)
-    return f"…{d[-4:]}" if len(d) > 4 else value
+    """Last four digits of an ID or phone number; never the whole value."""
+    d = re.sub(r"\D", "", value)
+    return f"…{d[-4:]}" if len(d) >= 4 else "…"
 
 
-def _digits(s: str) -> str:
-    return re.sub(r"\D", "", s)
+def caption_line(text: str) -> str:
+    """How a capture writer must store free text: one line, JSON-quoted, newlines escaped."""
+    return "Caption: " + json.dumps(text, ensure_ascii=False)
 
 
-def _values(text: str, *labels: str) -> list[str]:
-    """Every value written as 'Label: value' on a single line.
+def _label(line: str) -> tuple[str, str] | None:
+    m = re.match(r"^[ \t]*([A-Za-z][A-Za-z ]*?)[ \t]*[:：][ \t]*(.*?)[ \t]*$", line)
+    if m and m.group(1).lower() in {x.lower() for x in LABELS}:
+        canon = next(x for x in LABELS if x.lower() == m.group(1).lower())
+        return canon, m.group(2)
+    return None
 
-    Only spaces and tabs are allowed around the colon, so an empty field never
-    borrows the next line. An empty field returns ''.
-    """
-    out = []
-    for label in labels:
-        pat = rf"^[ \t]*{re.escape(label)}[ \t]*[:：][ \t]*([^\n]*?)[ \t]*$"
-        out += re.findall(pat, text, re.M | re.I)
-    return out
+
+def _badges(line: str) -> set[str] | None:
+    names = {p.lower(): p for p in PLATFORMS}
+    parts = [p.strip().lower() for p in re.split(r"[,·|]|\s{2,}", line) if p.strip()]
+    if parts and all(p in names for p in parts):
+        return {names[p] for p in parts}
+    return None
+
+
+def _checkbox(line: str) -> bool | None:
+    m = re.match(rf"^[ \t]*\[( |x|X)\][ \t]*{DISCLOSURE}[ \t]*$", line, re.I)
+    return None if m is None else m.group(1).lower() == "x"
+
+
+def parse(text: str) -> tuple[dict[str, list[str]], list[bool], list[set[str]], list[str]]:
+    """Split a capture into labelled fields, disclosure boxes, placement lines and format errors."""
+    fields: dict[str, list[str]] = {}
+    boxes: list[bool] = []
+    placements: list[set[str]] = []
+    errors: list[str] = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.strip() in HEADERS:
+            continue
+        lab = _label(line)
+        if lab:
+            name, value = lab
+            if name == "Placements":
+                placements.append(_badges(value) or {"?"})
+            elif name == "Caption" and not _quoted(value):
+                errors.append(f"line {n}: caption must be one JSON-quoted line")
+            else:
+                fields.setdefault(name, []).append(value)
+            continue
+        box = _checkbox(line)
+        if box is not None:
+            boxes.append(box)
+            continue
+        badges = _badges(line)
+        if badges:
+            placements.append(badges)
+            continue
+        errors.append(f"line {n}: not part of the capture format")
+    return fields, boxes, placements, errors
+
+
+def _quoted(value: str) -> bool:
+    try:
+        return isinstance(json.loads(value), str)
+    except ValueError:
+        return False
 
 
 def _field(text: str, label: str) -> str | None:
-    """The first value for a label, '' if empty, None if the label is absent."""
-    v = _values(text, label)
+    """The first value for a label, '' if empty, None if absent. Never reads the next line."""
+    v = parse(text)[0].get(label, [])
     return v[0] if v else None
 
 
-def _one(text: str, name: str, *labels: str) -> tuple[str | None, Check | None]:
-    """Exactly one distinct, non-empty value, or a failed check saying why."""
-    vals = _values(text, *labels)
-    shown = " / ".join(repr(v) for v in vals)
+def _one(fields: dict, name: str, *labels: str) -> tuple[str | None, Check | None]:
+    vals = [v for lab in labels for v in fields.get(lab, [])]
     if not vals:
         return None, Check(name, False, f"no '{labels[0]}' line in the capture; refusing to guess")
     if any(v == "" for v in vals):
         return None, Check(name, False, f"'{labels[0]}' is empty")
     if len(set(vals)) > 1:
-        return None, Check(name, False, f"conflicting values {shown}; the page is ambiguous")
+        return None, Check(name, False, f"'{labels[0]}' has {len(set(vals))} different values; the page is ambiguous")
     return vals[0], None
 
 
-def check_page(text: str, ws: dict) -> Check:
+def check_format(text: str, kind: str, fields: dict, errors: list[str]) -> Check:
+    if errors:
+        return Check("format", False, f"{errors[0]}" + (f" (+{len(errors) - 1} more)" if len(errors) > 1 else ""))
+    declared = fields.get("Capture", [])
+    if declared != [kind]:
+        return Check("format", False, f"capture must declare 'Capture: {kind}' exactly once")
+    wrong = [f for f in (AD_ONLY if kind == "post" else CALL_ONLY if kind == "ad" else ()) if f in fields]
+    if wrong:
+        return Check("format", False, f"a {kind} capture can't contain {', '.join(wrong)}; wrong capture type")
+    return Check("format", True, kind)
+
+
+def check_page(fields: dict, ws: dict) -> Check:
     meta = ws["meta"]
-    name, fail = _one(text, "page", "Post to", "Facebook Page", "Page")
+    name, fail = _one(fields, "page", "Post to", "Facebook Page")
     if fail:
         return fail
     if name != meta["page_name"]:
-        return Check("page", False, f"active Page is '{name}', expected '{meta['page_name']}'")
-    pid, fail = _one(text, "page", "Page ID")
+        return Check("page", False, "active Page name does not match workspace.json")
+    pid, fail = _one(fields, "page", "Page ID")
     if fail:
         return fail
-    if _digits(pid) != _digits(meta["page_id"]) or not _digits(pid):
+    if not re.fullmatch(r"\d{5,}", pid):
+        return Check("page", False, "Page ID is not a plain number")
+    if pid != meta["page_id"]:
         return Check("page", False, f"Page ID {mask(pid)} does not match {mask(meta['page_id'])}")
-    return Check("page", True, f"'{name}' ({mask(pid)})")
+    return Check("page", True, f"name and ID match ({mask(pid)})")
 
 
-def check_instagram(text: str, ws: dict) -> Check:
+def check_instagram(fields: dict, ws: dict) -> Check:
     want = ws["meta"]["instagram_username"].lstrip("@").lower()
-    shown, fail = _one(text, "instagram", "Instagram account")
+    shown, fail = _one(fields, "instagram", "Instagram account")
     if fail:
         return fail
-    if shown.lstrip("@").lower() != want:
-        return Check("instagram", False, f"Instagram account is '{shown}', expected '@{want}'")
-    return Check("instagram", True, f"@{want}")
+    if shown.lower() != "@" + want:
+        return Check("instagram", False, "Instagram account does not match workspace.json")
+    return Check("instagram", True, "matches")
 
 
-def check_ad_account(text: str, ws: dict) -> Check:
+AD_LINE = re.compile(r"^(?P<name>.+?)(?:[ \t]+\((?P<cur>[A-Z]{3})\))?[ \t]+·[ \t]+(?P<id>\d+)$")
+
+
+def check_ad_account(fields: dict, ws: dict) -> Check:
     meta = ws["meta"]
-    expected = _digits(meta["ad_account_id"])
-    shown, fail = _one(text, "ad_account", "Ad account")
+    shown, fail = _one(fields, "ad_account", "Ad account")
     if fail:
         return fail
-    ids = sorted(set(re.findall(r"\d{6,}", shown)))
-    if ids != [expected]:
-        return Check("ad_account", False,
-                     f"ad account line shows ID(s) {[mask(i) for i in ids] or 'none'}, expected exactly {mask(expected)}")
-    name = meta.get("ad_account_name")
-    if name and not shown.startswith(name):
-        return Check("ad_account", False, f"ad account name is '{shown.split('·')[0].strip()}', expected '{name}'")
-    return Check("ad_account", True, f"{name or ''} ({mask(expected)})".strip())
+    m = AD_LINE.match(shown)
+    if not m or len(re.findall(r"\d{6,}", shown)) != 1:
+        return Check("ad_account", False, "ad account line is not 'Name (CUR) · ID' with exactly one ID")
+    expected = re.sub(r"\D", "", meta["ad_account_id"])
+    if m.group("id") != expected:
+        return Check("ad_account", False, f"ad account ID {mask(m.group('id'))} does not match {mask(expected)}")
+    if m.group("name") != meta["ad_account_name"]:
+        return Check("ad_account", False, "ad account name does not match workspace.json")
+    return Check("ad_account", True, f"name and ID match ({mask(expected)})")
 
 
-def check_phone(text: str, ws: dict) -> Check:
+def check_phone(fields: dict, ws: dict) -> Check:
     """Every phone the capture shows (editor field and preview's Dials) must be the restaurant's."""
-    expected = _digits(ws["restaurant"]["phone_e164"])
-    vals = _values(text, "Phone number", "Dials")
+    expected = re.sub(r"\D", "", ws["restaurant"]["phone_e164"])
+    vals = fields.get("Phone number", []) + fields.get("Dials", [])
     if not vals:
         return Check("phone", False, "no 'Phone number' or 'Dials' line in the capture")
-    if any(not _digits(v) for v in vals):
-        return Check("phone", False, "a phone field is empty; Meta can clear it after a media swap")
-    wrong = sorted({mask(v) for v in vals if _digits(v) != expected})
+    if any(not re.fullmatch(r"\+?[\d \-]+", v) for v in vals):
+        return Check("phone", False, "a phone field is empty or not a number; Meta can clear it after a media swap")
+    wrong = sum(1 for v in vals if re.sub(r"\D", "", v) != expected)
     if wrong:
-        return Check("phone", False, f"phone shown as {', '.join(wrong)}, expected {mask(expected)}")
+        return Check("phone", False, f"{wrong} of {len(vals)} phone fields don't match {mask(expected)}")
     return Check("phone", True, f"{mask(expected)} in {len(vals)} place(s)")
 
 
-def check_ai_disclosure(text: str, required: bool) -> Check:
-    """Read the checkbox from its own line, so a caption can't stand in for it."""
-    boxes = re.findall(rf"^[ \t]*\[( |x|X)\][ \t]*{DISCLOSURE}[ \t]*$", text, re.M | re.I)
+def check_ai_disclosure(boxes: list[bool], required: bool) -> Check:
     if not boxes:
         if required:
             return Check("ai_disclosure", False, "AI disclosure checkbox not found in the capture")
         return Check("ai_disclosure", True, "not required for this media")
-    states = {b.lower() == "x" for b in boxes}
-    if len(states) > 1:
-        return Check("ai_disclosure", False, "the capture shows the disclosure both ticked and unticked")
-    ticked = states.pop()
-    if required and not ticked:
+    if len(boxes) > 1:
+        return Check("ai_disclosure", False, f"{len(boxes)} disclosure checkboxes; the page is ambiguous")
+    if required and not boxes[0]:
         return Check("ai_disclosure", False, "AI disclosure is unticked; the media wizard can reset it")
-    return Check("ai_disclosure", True, "ticked" if ticked else "unticked (not required)")
+    return Check("ai_disclosure", True, "ticked" if boxes[0] else "unticked (not required)")
 
 
-def _destination_lines(text: str) -> list[set[str]]:
-    """Lines that are a 'Placements:' field or consist only of platform badges."""
-    names = {p.lower(): p for p in PLATFORMS}
-    out = []
-    for line in text.splitlines():
-        body = line.strip()
-        m = re.match(r"(?i)placements?[ \t]*[:：](.*)$", body)
-        if m:
-            body = m.group(1)
-        elif not body:
-            continue
-        parts = [p.strip().lower() for p in re.split(r"[,·|]|\s{2,}", body) if p.strip()]
-        if parts and all(p in names for p in parts):
-            out.append({names[p] for p in parts})
-        elif m:
-            out.append({"?" + body.strip()})
-    return out
-
-
-def check_destinations(text: str, wanted: list[str]) -> Check:
-    lines = _destination_lines(text)
-    want = {w.strip() for w in wanted}
-    if not lines:
+def check_destinations(placements: list[set[str]], wanted: list[str]) -> Check:
+    want = set(wanted)
+    if not placements:
         return Check("destinations", False, "no placements line in the capture")
-    if len(lines) > 1:
-        return Check("destinations", False, f"{len(lines)} placements lines; the page is ambiguous")
-    got = lines[0]
+    if len(placements) > 1:
+        return Check("destinations", False, f"{len(placements)} placements lines; the page is ambiguous")
+    got = placements[0]
     if got != want:
-        missing, extra = sorted(want - got), sorted(got - want)
-        parts = ([f"missing {', '.join(missing)}"] if missing else []) + ([f"extra {', '.join(extra)}"] if extra else [])
+        missing, extra = sorted(want - got), sorted(got - want - {"?"})
+        parts = ([f"missing {', '.join(missing)}"] if missing else []) + \
+                ([f"extra {', '.join(extra)}"] if extra else []) + (["unknown placement"] if "?" in got else [])
         return Check("destinations", False, "; ".join(parts))
     return Check("destinations", True, ", ".join(sorted(got)))
 
@@ -188,13 +235,14 @@ def check_destinations(text: str, wanted: list[str]) -> Check:
 def validate_workspace(ws: object, kind: str) -> None:
     need = [("meta", "page_name"), ("meta", "page_id"), ("meta", "instagram_username")]
     if kind in ("ad", "call_ad"):
-        need.append(("meta", "ad_account_id"))
+        need += [("meta", "ad_account_id"), ("meta", "ad_account_name")]
     if kind == "call_ad":
         need.append(("restaurant", "phone_e164"))
     if not isinstance(ws, dict):
         raise ConfigError("workspace must be a JSON object")
     for section, key in need:
-        v = ws.get(section, {}).get(key) if isinstance(ws.get(section), dict) else None
+        sec = ws.get(section)
+        v = sec.get(key) if isinstance(sec, dict) else None
         if not isinstance(v, str) or not v.strip():
             raise ConfigError(f"workspace is missing {section}.{key}")
 
@@ -202,16 +250,20 @@ def validate_workspace(ws: object, kind: str) -> None:
 def run(text: str, ws: dict, kind: str, ai_generated: bool, destinations: list[str]) -> list[Check]:
     if kind not in KINDS:
         raise ConfigError(f"unknown kind {kind!r}")
+    unknown = [d for d in destinations if d not in PLATFORMS]
+    if unknown or not destinations:
+        raise ConfigError("destinations must be one or more of " + ", ".join(PLATFORMS))
     validate_workspace(ws, kind)
-    checks = [check_page(text, ws)]
-    if "Instagram" in destinations or any("Instagram" in s for s in _destination_lines(text)):
-        checks.append(check_instagram(text, ws))
+    fields, boxes, placements, errors = parse(text)
+    checks = [check_format(text, kind, fields, errors), check_page(fields, ws)]
+    if "Instagram" in destinations or any("Instagram" in p for p in placements) or "Instagram account" in fields:
+        checks.append(check_instagram(fields, ws))
     if kind in ("ad", "call_ad"):
-        checks.append(check_ad_account(text, ws))
+        checks.append(check_ad_account(fields, ws))
     if kind == "call_ad":
-        checks.append(check_phone(text, ws))
-    checks.append(check_ai_disclosure(text, required=ai_generated))
-    checks.append(check_destinations(text, destinations))
+        checks.append(check_phone(fields, ws))
+    checks.append(check_ai_disclosure(boxes, required=ai_generated))
+    checks.append(check_destinations(placements, destinations))
     return checks
 
 
@@ -234,8 +286,12 @@ def main(argv: list[str] | None = None) -> int:
         ws = json.loads(Path(a.workspace).read_text(encoding="utf-8"))
         text = sys.stdin.read() if a.snapshot == "-" else Path(a.snapshot).read_text(encoding="utf-8")
         checks = run(text, ws, a.kind, a.ai_generated == "yes", a.dest)
-    except (OSError, json.JSONDecodeError, ConfigError) as e:
-        print(f"preflight: bad input: {e}", file=sys.stderr)
+    except OSError as e:
+        print(f"preflight: can't read {e.filename}", file=sys.stderr)
+        return 2
+    except (json.JSONDecodeError, ConfigError) as e:
+        print(f"preflight: bad input: {e if isinstance(e, ConfigError) else 'workspace is not valid JSON'}",
+              file=sys.stderr)
         return 2
 
     ok = all(c.ok for c in checks)

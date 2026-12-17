@@ -2,10 +2,11 @@
 
 Reads the capture an agent writes from the dashboard (see docs/capture-format.md).
 Label strings live in one table so a UI change is a one-line fix. A reading is
-only "ok" with positive evidence of a complete, signed-in dashboard: header,
-venue name and ID, a recognised status, an order count and an unavailable-items
-list whose length matches its header. Anything else is reported as not usable,
-with the reason, instead of guessed.
+only "ok" with positive evidence of a complete, signed-in dashboard: the
+header, exactly one line for each required field, a recognised status, a
+numeric order count and one unavailable-items list whose length matches its
+header. Anything else is reported as not usable, with a reason code that never
+repeats the page's own text.
 """
 from __future__ import annotations
 
@@ -20,18 +21,18 @@ LABELS = {
     # A 2FA screen is a prompt plus a submit button, not any mention of "verification code".
     "twofa_prompt": [r"^[ \t]*Enter the verification code\b", r"^[ \t]*Wpisz kod weryfikacyjny\b"],
     "twofa_submit": r"^[ \t]*(Verify|Zweryfikuj)[ \t]*$",
-    "store": r"^[ \t]*Venue[ \t]*[:：][ \t]*(.+?)[ \t]*$",
-    "store_id": r"^[ \t]*Venue ID[ \t]*[:：][ \t]*(\S+)[ \t]*$",
-    "status": r"^[ \t]*Store status[ \t]*[:：][ \t]*(.+?)[ \t]*$",
-    "orders": r"^[ \t]*Orders today[ \t]*[:：][ \t]*(\d+)[ \t]*$",
-    "rating": r"^[ \t]*Rating[ \t]*[:：][ \t]*(\d+(?:[.,]\d+)?)[ \t]*$",
-    "paused_header": r"^[ \t]*Unavailable items[ \t]*\((\d+)\)[ \t]*$",
 }
+# label -> (line prefix, value pattern, required)
+FIELDS = {
+    "store": (r"Venue", r"(.+)", True),
+    "store_id": (r"Venue ID", r"(\S+)", True),
+    "status": (r"Store status", r"(.+)", True),
+    "orders": (r"Orders today", r"(\d+)", True),
+    "rating": (r"Rating", r"(\d+(?:[.,]\d+)?)", False),
+}
+PAUSED_HEADER = r"^[ \t]*Unavailable items\b"
+PAUSED_COUNT = r"^[ \t]*Unavailable items[ \t]*\((\d+)\)[ \t]*$"
 STATUS = {"online": "online", "offline": "offline", "paused": "paused", "temporarily closed": "offline"}
-
-
-def _all(pattern: str, text: str) -> list[str]:
-    return re.findall(pattern, text, re.M | re.I)
 
 
 def _has(patterns: list[str], text: str) -> bool:
@@ -48,40 +49,54 @@ class WoltAdapter:
         t = page_text
         # A login form anywhere means the session is gone, even if an old dashboard is still in the text.
         if _has(LABELS["login"], t):
-            return Observation(self.platform, None, SESSION_EXPIRED, reason="login form present")
+            return Observation(self.platform, None, SESSION_EXPIRED, reason="login_form")
         if _has(LABELS["twofa_prompt"], t) and re.search(LABELS["twofa_submit"], t, re.M | re.I):
-            return Observation(self.platform, None, SESSION_2FA, reason="verification code form")
+            return Observation(self.platform, None, SESSION_2FA, reason="2fa_form")
         if not re.search(LABELS["header"], t, re.M):
-            return self._unknown("no Wolt Merchant header")
+            return self._unknown("no_header")
 
-        fields = {k: _all(LABELS[k], t) for k in ("store", "store_id", "status", "orders", "rating", "paused_header")}
-        for key in ("store", "store_id", "status", "orders", "paused_header"):
-            if not fields[key]:
-                return self._unknown(f"missing {key}")
-            if len(set(fields[key])) > 1:
-                return self._unknown(f"conflicting {key} values")
-        status = STATUS.get(fields["status"][0].lower())
-        if status is None:
-            return self._unknown(f"unrecognised store status '{fields['status'][0]}'")
-
-        paused: list[str] = []
         lines = t.splitlines()
-        start = next(i for i, line in enumerate(lines) if re.match(LABELS["paused_header"], line, re.I))
-        for item in lines[start + 1:]:
+        values: dict[str, str | None] = {}
+        for key, (label, pattern, required) in FIELDS.items():
+            hits = [ln for ln in lines if re.match(rf"^[ \t]*{label}[ \t]*[:：]", ln, re.I)]
+            if len(hits) > 1:
+                return self._unknown(f"duplicate_{key}")
+            if not hits:
+                if required:
+                    return self._unknown(f"missing_{key}")
+                values[key] = None
+                continue
+            m = re.match(rf"^[ \t]*{label}[ \t]*[:：][ \t]*{pattern}[ \t]*$", hits[0], re.I)
+            if not m:
+                return self._unknown(f"malformed_{key}")
+            values[key] = m.group(1).strip()
+
+        status = STATUS.get(values["status"].lower())
+        if status is None:
+            return self._unknown("unrecognised_status")
+
+        headers = [i for i, ln in enumerate(lines) if re.match(PAUSED_HEADER, ln, re.I)]
+        if len(headers) != 1:
+            return self._unknown("missing_unavailable_items" if not headers else "duplicate_unavailable_items")
+        count = re.match(PAUSED_COUNT, lines[headers[0]], re.I)
+        if not count:
+            return self._unknown("malformed_unavailable_items")
+        paused: list[str] = []
+        for item in lines[headers[0] + 1:]:
             item = item.strip()
             if not item.startswith("- "):
                 break
             paused.append(item[2:].strip())
-        if len(paused) != int(fields["paused_header"][0]):
-            return self._unknown("unavailable-items list is truncated or still loading")
+        if len(paused) != int(count.group(1)) or len(set(paused)) != len(paused):
+            return self._unknown("unavailable_items_incomplete")
 
         return Observation(
             platform=self.platform,
-            store_name=fields["store"][0],
-            store_id=fields["store_id"][0],
+            store_name=values["store"],
+            store_id=values["store_id"],
             session=SESSION_OK,
             store_status=status,
             paused_items=paused,
-            orders_today=int(fields["orders"][0]),
-            rating=float(fields["rating"][0].replace(",", ".")) if fields["rating"] else None,
+            orders_today=int(values["orders"]),
+            rating=float(values["rating"].replace(",", ".")) if values["rating"] else None,
         )

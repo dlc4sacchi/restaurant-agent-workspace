@@ -1,4 +1,6 @@
 import json
+import shutil
+import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -22,6 +24,8 @@ DASH = text("2026-11-20T18-00_ok.txt")
 PAUSED = text("2026-11-20T18-15_item-paused.txt")
 OFFLINE = text("2026-11-20T18-30_tablet-offline.txt")
 LOGIN = text("2026-11-20T18-45_login-expired.txt")
+OFFLINE_ONLY = OFFLINE.replace("Unavailable items (1)\n- Falafel wrap", "Unavailable items (0)")
+OTHER_STORE = PAUSED.replace("Example Kebab", "Other Venue").replace("wolt-store-id", "other-store-12345")
 
 
 def read(t):
@@ -41,6 +45,13 @@ def run_replay(samples, incidents=None, baseline=None, ws=WS):
         if incidents is not None:
             (folder / "incidents.json").write_text(json.dumps(incidents), encoding="utf-8")
         return replay(folder, ws, baseline=baseline)
+
+
+def window(start, end, incidents):
+    d = "2026-11-20T"
+    return {"from": d + start, "to": d + end,
+            "incidents": [{"at": d + t, "code": c, **extra} for t, c, *rest in incidents
+                          for extra in [rest[0] if rest else {}]]}
 
 
 class Adapter(unittest.TestCase):
@@ -64,18 +75,23 @@ class Adapter(unittest.TestCase):
     def test_unknown_page(self):
         self.assertEqual(read("Something went wrong").session, "unknown")
 
-    def test_loading_status_is_unknown(self):
-        o = read(DASH.replace("Store status: Online", "Store status: Loading"))
-        self.assertEqual(o.session, "unknown")
+    def test_incomplete_or_ambiguous_pages_are_unknown(self):
+        cases = {
+            "loading status": DASH.replace("Store status: Online", "Store status: Loading"),
+            "truncated list": DASH.replace("items (0)", "items (1)"),
+            "missing store ID": DASH.replace("Venue ID: wolt-store-id\n", ""),
+            "conflicting store IDs": DASH + "\nVenue ID: wrong_id",
+            "conflicting ratings": DASH + "\nRating: 1.0",
+            "two item lists": PAUSED + "\nUnavailable items (1)\n- Pizza",
+            "valid count plus loading count": DASH + "\nOrders today: Loading",
+            "identical duplicate line": DASH + "\nOrders today: 31",
+        }
+        for name, t in cases.items():
+            self.assertEqual(read(t).session, "unknown", name)
 
-    def test_truncated_item_list_is_unknown(self):
-        self.assertEqual(read(DASH.replace("items (0)", "items (1)")).session, "unknown")
-
-    def test_missing_store_id_is_unknown(self):
-        self.assertEqual(read(DASH.replace("Venue ID: wolt-store-id\n", "")).session, "unknown")
-
-    def test_conflicting_store_ids_are_unknown(self):
-        self.assertEqual(read(DASH + "\nVenue ID: wrong_id").session, "unknown")
+    def test_reason_codes_never_repeat_page_text(self):
+        o = read(DASH.replace("Store status: Online", "Store status: Secret Value"))
+        self.assertNotIn("Secret", o.reason)
 
 
 class Rules(unittest.TestCase):
@@ -105,9 +121,7 @@ class Rules(unittest.TestCase):
 
     def test_four_failure_kinds_are_told_apart(self):
         closed = datetime(2026, 11, 20, 23, 30)
-        self.assertEqual(codes(evaluate(read(OFFLINE.replace("Unavailable items (1)\n- Falafel wrap",
-                                                             "Unavailable items (0)")), WS, FRIDAY_EVENING)),
-                         ["store_offline"])
+        self.assertEqual(codes(evaluate(read(OFFLINE_ONLY), WS, FRIDAY_EVENING)), ["store_offline"])
         self.assertEqual(codes(evaluate(read(LOGIN), WS, FRIDAY_EVENING)), ["login_expired"])
         self.assertEqual(codes(evaluate(read(DASH.replace("wolt-store-id", "x")), WS, FRIDAY_EVENING)),
                          ["wrong_store"])
@@ -123,6 +137,11 @@ class Rules(unittest.TestCase):
         s = WatchState()
         self.assertEqual(evaluate(read(PAUSED), WS, datetime(2026, 11, 20, 9, 45), s), [])
         self.assertEqual(codes(evaluate(read(PAUSED), WS, datetime(2026, 11, 20, 10, 0), s)), ["items_paused"])
+
+    def test_quiet_spell_alerts_once(self):
+        s, base = WatchState(), {"fri-18": 200}
+        seen = [codes(evaluate(read(DASH), WS, datetime(2026, 11, 20, 18, 15 * i), s, base)) for i in range(4)]
+        self.assertEqual(seen, [["quiet"], [], [], []])
 
 
 class Hours(unittest.TestCase):
@@ -160,22 +179,58 @@ class Replay(unittest.TestCase):
         r = run_replay([("2026-11-20T22-45", DASH), ("2026-11-20T23-30", DASH)], [])
         self.assertEqual(r["scheduled_open_checks"], 1)
 
+    def test_delayed_run_fails_its_slot_and_cannot_score_outside_the_window(self):
+        r = run_replay([("2026-11-20T18-00", DASH), ("2026-11-20T18-29", PAUSED)],
+                       window("18:00", "18:15", [("18:14", "items_paused")]))
+        self.assertEqual((r["verified_open_checks"], r["missing_slots"]), (1, ["2026-11-20T18:15:00"]))
+        self.assertEqual((r["caught_by_next_check"], len(r["missed"])), (0, 1))
+
+    def test_run_within_grace_counts_for_its_slot(self):
+        r = run_replay([("2026-11-20T18-00", DASH), ("2026-11-20T18-19", PAUSED)],
+                       window("18:00", "18:15", [("18:14", "items_paused")]))
+        self.assertEqual((r["verified_open_checks"], r["caught_by_next_check"]), (2, 1))
+
+    def test_incidents_before_the_window_are_not_scored(self):
+        r = run_replay([("2026-11-20T18-00", PAUSED), ("2026-11-20T18-15", DASH)],
+                       window("18:00", "18:15", [("17:49", "items_paused")]))
+        self.assertEqual((r["incidents"], r["outside_window"], len(r["false_alerts"])), (0, 1, 1))
+
+    def test_window_must_be_on_quarter_hours_and_in_order(self):
+        with self.assertRaises(ValueError):
+            run_replay([("2026-11-20T18-01", LOGIN)], window("18:01", "18:15", []))
+        with self.assertRaises(ValueError):
+            run_replay([("2026-11-20T18-00", DASH)], window("18:15", "18:00", []))
+
+    def test_window_with_no_captures_is_a_total_outage(self):
+        r = run_replay([], window("18:00", "18:45", []))
+        self.assertEqual((r["scheduled_open_checks"], r["verified_open_checks"], len(r["missing_slots"])), (4, 0, 4))
+
     def test_one_alert_matches_one_incident(self):
         r = run_replay([("2026-11-20T18-15", PAUSED)],
-                       [{"at": "2026-11-20T18:05", "code": "items_paused"},
-                        {"at": "2026-11-20T18:10", "code": "items_paused"}])
+                       window("18:00", "18:15", [("18:05", "items_paused"), ("18:10", "items_paused")]))
         self.assertEqual((r["caught_by_next_check"], len(r["missed"])), (1, 1))
 
-    def test_wrong_store_is_a_failed_check_not_a_reading(self):
-        r = run_replay([("2026-11-20T18-00", PAUSED.replace("Example Kebab", "Other Restaurant")),
-                        ("2026-11-20T18-15", PAUSED)],
-                       [{"at": "2026-11-20T18:10", "code": "items_paused"}])
+    def test_old_incident_cannot_take_a_later_incidents_on_time_alert(self):
+        r = run_replay([("2026-11-20T18-00", DASH), ("2026-11-20T18-15", DASH), ("2026-11-20T18-30", PAUSED)],
+                       window("18:00", "18:30", [("18:01", "items_paused"), ("18:28", "items_paused")]))
+        self.assertEqual(r["caught_by_next_check"], 1)
+        self.assertEqual(r["missed"], ["items_paused @ 2026-11-20T18:01:00"])
+
+    def test_alert_for_a_different_item_does_not_match(self):
+        r = run_replay([("2026-11-20T18-15", PAUSED)],
+                       window("18:00", "18:15", [("18:10", "items_paused", {"item": "Kebab plate"})]))
+        self.assertEqual((r["caught_by_next_check"], len(r["missed"]), len(r["false_alerts"])), (0, 1, 1))
+
+    def test_wrong_store_is_a_failed_check_with_its_reason(self):
+        r = run_replay([("2026-11-20T18-00", OTHER_STORE), ("2026-11-20T18-15", PAUSED)],
+                       window("18:00", "18:15", [("18:10", "items_paused")]))
         self.assertEqual((r["verified_open_checks"], r["caught_by_next_check"], r["false_alerts"]), (1, 1, []))
+        self.assertEqual(r["failed_checks"], ["2026-11-20T18:00:00 wrong_store"])
 
     def test_persistent_outage_is_one_alert(self):
         r = run_replay([("2026-11-20T18-00", OFFLINE), ("2026-11-20T18-15", OFFLINE), ("2026-11-20T18-30", OFFLINE)],
-                       [{"at": "2026-11-20T17:59", "code": "store_offline"},
-                        {"at": "2026-11-20T17:59", "code": "items_paused"}])
+                       [{"at": "2026-11-20T18:00", "code": "store_offline"},
+                        {"at": "2026-11-20T18:00", "code": "items_paused"}])
         self.assertEqual([a[1] for a in r["alerts"]], ["store_offline", "items_paused"])
         self.assertEqual((r["caught_by_next_check"], r["false_alerts"]), (2, []))
 
@@ -194,21 +249,74 @@ class Replay(unittest.TestCase):
         self.assertEqual(len(r["false_alerts"]), 1)          # quiet, unconfirmed by staff
         self.assertEqual(len(r["failed_checks"]), 1)         # login is a failed check, not a false alert
 
+    def test_quiet_spell_is_one_incident(self):
+        r = run_replay([(f"2026-11-20T18-{m:02d}", DASH) for m in (0, 15, 30, 45)],
+                       window("18:00", "18:45", [("18:00", "quiet")]), {"fri-18": 200})
+        self.assertEqual((r["caught_by_next_check"], r["false_alerts"]), (1, []))
+
+    def test_quiet_without_baseline_for_that_hour_is_not_evaluable(self):
+        r = run_replay([("2026-11-20T18-00", DASH), ("2026-11-20T18-15", DASH)],
+                       window("18:00", "18:15", [("18:10", "quiet")]), {"sat-17": 100})
+        self.assertEqual((r["incidents"], len(r["unevaluable"]), r["missed"]), (0, 1, []))
+
+    def test_baseline_must_be_numbers(self):
+        with self.assertRaises(ValueError):
+            run_replay([("2026-11-20T18-00", DASH)], [], {"fri-18": "lots"})
+
     def test_timezone_offset_in_staff_log(self):
-        r = run_replay([("2026-11-20T18-15", PAUSED)], [{"at": "2026-11-20T18:10+01:00", "code": "items_paused"}])
+        r = run_replay([("2026-11-20T18-15", PAUSED)], window("18:00", "18:15", [("18:10+01:00", "items_paused")]))
         self.assertEqual(r["caught_by_next_check"], 1)
 
-    def test_quiet_week(self):
+    def test_quiet_detected_on_each_of_seven_days(self):
+        # Detection only: one capture a day, so this says nothing about check reliability.
         days = [datetime(2026, 11, 16) + timedelta(days=i) for i in range(7)]
         quiet = DASH.replace("Orders today: 31", "Orders today: 3")
         samples = [(d.strftime("%Y-%m-%dT19-00"), quiet) for d in days]
-        log = {"from": "2026-11-16T19:00", "to": "2026-11-22T19:00",
-               "incidents": [{"at": d.strftime("%Y-%m-%dT18:55"), "code": "quiet"} for d in days]}
+        log = {"incidents": [{"at": d.strftime("%Y-%m-%dT19:00"), "code": "quiet"} for d in days]}
         baseline = {f"{d.strftime('%a').lower()}-19": 40 for d in days}
-        with_baseline = run_replay(samples, log, baseline)
-        self.assertEqual(with_baseline["caught_by_next_check"], 7)
+        self.assertEqual(run_replay(samples, log, baseline)["caught_by_next_check"], 7)
         without = run_replay(samples, log)
         self.assertEqual((without["caught_by_next_check"], len(without["unevaluable"]), without["missed"]), (0, 7, []))
+
+    def test_complete_synthetic_week(self):
+        """Every scheduled check for a week, with known gaps, failures and incidents."""
+        start = datetime(2026, 11, 16, 10, 0)            # Monday; open 10:00-23:00 every day
+        slots = [start + timedelta(days=d, minutes=15 * i) for d in range(7) for i in range(52)]
+        at = {s: DASH for s in slots}
+
+        def day(d, hhmm):
+            h, m = map(int, hhmm.split(":"))
+            return datetime(2026, 11, 16 + d, h, m)
+
+        def span(d, a, b, body):
+            t = day(d, a)
+            while t <= day(d, b):
+                at[t] = body
+                t += timedelta(minutes=15)
+
+        span(1, "13:15", "14:00", PAUSED)                # Tue: item paused 13:07
+        span(2, "15:00", "16:00", LOGIN)                 # Wed: signed out for five checks
+        span(3, "20:30", "20:45", OFFLINE_ONLY)          # Thu: tablet offline 20:20
+        at[day(4, "11:00")] = OTHER_STORE                # Fri: one reading of the wrong store
+        span(5, "12:30", "13:00", PAUSED)                # Sat: item paused 12:05, next check missing
+        gaps = [day(0, "10:00"), day(0, "18:00"), day(1, "10:15"), day(2, "21:00"), day(3, "11:30"),
+                day(4, "19:45"), day(5, "22:45"), day(6, "10:00"), day(6, "17:15"), day(6, "22:30"),
+                day(5, "12:15")]
+        for g in gaps:
+            del at[g]
+        log = {"from": "2026-11-16T10:00", "to": "2026-11-22T22:45", "incidents": [
+            {"at": "2026-11-17T13:07", "code": "items_paused", "item": "Falafel wrap"},
+            {"at": "2026-11-19T20:20", "code": "store_offline"},
+            {"at": "2026-11-21T12:05", "code": "items_paused", "item": "Falafel wrap"}]}
+        r = run_replay([(t.strftime("%Y-%m-%dT%H-%M"), body) for t, body in at.items()], log)
+        self.assertEqual(r["scheduled_open_checks"], 364)
+        self.assertEqual(len(r["missing_slots"]), 11)
+        self.assertEqual(len(r["failed_checks"]), 6)     # five signed out, one wrong store
+        self.assertEqual(r["verified_open_checks"], 347)
+        self.assertAlmostEqual(r["readable_share"], 347 / 364)
+        self.assertEqual((r["incidents"], r["caught_by_next_check"], len(r["caught_late"]), r["missed"]),
+                         (3, 2, 1, []))
+        self.assertEqual(r["false_alerts"], [])
 
     def test_bad_folders_raise(self):
         with self.assertRaises(FileNotFoundError):
@@ -218,16 +326,46 @@ class Replay(unittest.TestCase):
 
 
 class Audit(unittest.TestCase):
-    def test_failed_checks_are_logged_and_ids_shortened(self):
+    def records(self, readings):
         with tempfile.TemporaryDirectory() as d:
             log = AuditLog(Path(d) / "audit.jsonl")
-            for t in (LOGIN, PAUSED):
+            for t in readings:
                 o = read(t)
-                log.write(FRIDAY_EVENING, o, evaluate(o, WS, FRIDAY_EVENING))
-            recs = [json.loads(line) for line in log.path.read_text().splitlines()]
-        self.assertEqual([r["observation"]["session"] for r in recs], ["expired", "ok"])
-        self.assertEqual(recs[0]["alerts"][0]["code"], "login_expired")
-        self.assertNotIn("wolt-store-id", json.dumps(recs))
+                log.write(FRIDAY_EVENING, o, evaluate(o, WS, FRIDAY_EVENING), WS)
+            raw = log.path.read_text()
+        return raw, [json.loads(line) for line in raw.splitlines()]
+
+    def test_failed_checks_are_logged_as_reason_codes(self):
+        raw, recs = self.records([LOGIN, PAUSED])
+        self.assertEqual([r["verified"] for r in recs], [False, True])
+        self.assertEqual((recs[0]["reason"], recs[0]["alerts"]), ("login_form", ["login_expired"]))
+        self.assertNotIn("wolt-store-id", raw)
+
+    def test_another_venues_data_never_reaches_the_log(self):
+        raw, recs = self.records([OTHER_STORE])
+        self.assertEqual(recs[0]["reason"], "wrong_store")
+        for value in ("Other Venue", "other-store-12345", "Falafel", "orders_today", "4.6"):
+            self.assertNotIn(value, raw)
+
+
+@unittest.skipUnless(shutil.which("git") and (ROOT / ".git").exists(), "needs a git checkout")
+class GitIgnore(unittest.TestCase):
+    def ignored(self, path):
+        return subprocess.run(["git", "check-ignore", "-q", "--no-index", path], cwd=ROOT).returncode == 0
+
+    def test_private_paths_are_ignored(self):
+        for p in ("workspace.json", "browser/sites.md", "browser/captures/2026-11-20T18-00.txt",
+                  "prices/online.json", "brandkit/references/logo.png", "brandkit/palette.json",
+                  "final/social/posts.json", "final/social/2026-12-01_18-00-00.jpg", "logs/audit.jsonl",
+                  "captures/wolt/incidents.json", "temp/draft.txt", ".env.local"):
+            self.assertTrue(self.ignored(p), p)
+
+    def test_public_examples_are_tracked(self):
+        for p in ("workspace.example.json", "browser/learnings.md", "browser/sites.example.md",
+                  "brandkit/README.md", "brandkit/palette.example.json", "prices/online.example.json",
+                  "final/social/posts.example.json", "tests/fixtures/wolt/incidents.json",
+                  "tests/fixtures/wolt/2026-11-20T18-00_ok.txt"):
+            self.assertFalse(self.ignored(p), p)
 
 
 if __name__ == "__main__":

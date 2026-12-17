@@ -6,7 +6,8 @@
     {
       "at": "2026-11-20T18:10",
       "code": "items_paused",
-      "note": "Kitchen ran out of falafel and paused the item on the tablet."
+      "note": "Kitchen ran out of falafel and paused the item on the tablet.",
+      "item": "Falafel wrap"
     },
     {
       "at": "2026-11-20T18:25",

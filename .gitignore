@@ -1,21 +1,30 @@
+# Restaurant-specific config and secrets
 workspace.json
-browser/sites.md
 *.env
 .env*
-temp/
-__pycache__/
-*.pyc
-audit*.jsonl
 
-# Private restaurant data: only the *.example.* files are public
-/prices/*.json
+# Private restaurant data: only README and *.example.* files are public
+/browser/*
+!/browser/learnings.md
+!/browser/sites.example.md
+/prices/*
 !/prices/*.example.json
-/final/**/*.json
-!/final/**/*.example.json
-/brandkit/*.json
-!/brandkit/*.example.json
+/brandkit/**
+!/brandkit/**/
+!/brandkit/README.md
+!/brandkit/**/*.example.*
+/final/**
+!/final/**/
+!/final/**/*.example.*
 /captures/
 /snapshots/
 /logs/
+/temp/
+
+# Audit and incident logs anywhere, except the synthetic test fixtures
 *.jsonl
-/incidents*.json
+incidents*.json
+!/tests/fixtures/**/incidents.json
+
+__pycache__/
+*.pyc

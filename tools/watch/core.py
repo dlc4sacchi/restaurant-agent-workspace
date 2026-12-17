@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Protocol
 from zoneinfo import ZoneInfo
@@ -21,6 +21,9 @@ SESSION_OK, SESSION_EXPIRED, SESSION_2FA, SESSION_UNKNOWN = "ok", "expired", "2f
 INCIDENT_CODES = ("store_offline", "items_paused", "quiet")
 CHECK_FAILURE_CODES = ("login_expired", "needs_2fa", "unreadable", "wrong_store")
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+QUIET_MIN_EXPECTED = 5      # below this many usual orders, "quiet" isn't meaningful
+QUIET_SHARE = 0.3           # quiet = fewer than 30% of the usual orders by this hour
+QUIET_EPISODE_GAP = timedelta(hours=3)   # a quiet reading this long after the last one is a new spell
 
 
 @dataclass
@@ -33,7 +36,7 @@ class Observation:
     paused_items: list[str] = field(default_factory=list)
     orders_today: int | None = None
     rating: float | None = None
-    reason: str = ""                      # why a reading was not usable
+    reason: str = ""                      # reason code when a reading isn't usable
 
 
 @dataclass
@@ -49,13 +52,15 @@ class Alert:
     code: str
     message: str
     fix: ProposedFix | None = None
+    subjects: list[str] = field(default_factory=list)   # e.g. the items that were paused
 
 
 @dataclass
 class WatchState:
-    """What the owner has already been told, so one outage is one alert."""
+    """What the owner has already been told, so one problem is one alert."""
     alerted_items: set[str] = field(default_factory=set)
     offline_alerted: bool = False
+    quiet_last: datetime | None = None   # last quiet reading in the current spell
 
 
 class Adapter(Protocol):
@@ -97,6 +102,33 @@ def is_open(ws: dict, now: datetime) -> bool:
     return False
 
 
+def validate_baseline(baseline: object) -> dict[str, float] | None:
+    """Expected orders by 'day-hour' (e.g. 'fri-19'). Raises ValueError on anything else."""
+    if baseline is None:
+        return None
+    if not isinstance(baseline, dict):
+        raise ValueError("baseline must be an object of 'day-hour': number")
+    for k, v in baseline.items():
+        day, _, hour = str(k).partition("-")
+        if day not in DAYS or not hour.isdigit() or not 0 <= int(hour) <= 23:
+            raise ValueError(f"baseline key {k!r} is not like 'fri-19'")
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+            raise ValueError(f"baseline value for {k!r} must be a non-negative number")
+    return baseline
+
+
+def baseline_expected(baseline: dict | None, at: datetime) -> float | None:
+    """The usual order count for this weekday and hour, or None if quiet can't be judged.
+
+    One function for both the rule and the scorer, so they agree on when a
+    quiet spell is evaluable.
+    """
+    if not baseline:
+        return None
+    expected = baseline.get(f"{DAYS[at.weekday()]}-{at.hour:02d}")
+    return expected if expected is not None and expected >= QUIET_MIN_EXPECTED else None
+
+
 def verified(obs: Observation, ws: dict) -> bool:
     """A signed-in reading of the right store, by name and stable ID."""
     want = ws["delivery"][obs.platform]
@@ -108,9 +140,9 @@ def evaluate(obs: Observation, ws: dict, now: datetime, state: WatchState | None
              baseline: dict | None = None) -> list[Alert]:
     """Turn one observation into alerts. Never acts; only proposes.
 
-    Pass the same WatchState on every check so a continuing outage isn't
-    re-alerted and a problem that started before opening is raised at the
-    first open check. Without a state each call stands alone.
+    Pass the same WatchState on every check so a continuing outage or quiet
+    spell is reported once, and a problem that started before opening is
+    raised at the first open check. Without a state each call stands alone.
     """
     state = state if state is not None else WatchState()
     want = ws["delivery"][obs.platform]
@@ -125,10 +157,10 @@ def evaluate(obs: Observation, ws: dict, now: datetime, state: WatchState | None
                       f"{obs.platform}: asking for a verification code. Only the owner can enter it.")]
     if obs.session != SESSION_OK:
         return [Alert("action", "unreadable",
-                      f"{obs.platform}: page not recognised ({obs.reason or 'no detail'}); not guessing.")]
+                      f"{obs.platform}: page not usable ({obs.reason or 'no reason'}); not guessing.")]
     if not verified(obs, ws):
         return [Alert("action", "wrong_store",
-                      f"{obs.platform}: dashboard is not '{want['store_name']}' with the expected store ID. Stopped.")]
+                      f"{obs.platform}: dashboard is not this restaurant's store (name or ID differs). Stopped.")]
 
     alerts: list[Alert] = []
     open_now = is_open(ws, now)
@@ -153,42 +185,47 @@ def evaluate(obs: Observation, ws: dict, now: datetime, state: WatchState | None
         if newly:
             alerts.append(Alert("action", "items_paused",
                                 f"{obs.platform}: unavailable: {', '.join(newly)}.",
-                                ProposedFix("unpause_items", ", ".join(newly))))
+                                ProposedFix("unpause_items", ", ".join(newly)), subjects=newly))
         state.alerted_items = paused
     else:
         state.alerted_items &= paused   # an item unpaused overnight can alert again
 
-    # 4. Quiet compared with what is normal for this weekday and hour.
-    if open_now and baseline and obs.orders_today is not None:
-        key = f"{DAYS[now.weekday()]}-{now.hour:02d}"
-        expected = baseline.get(key)
-        if expected is not None and expected >= 5 and obs.orders_today < 0.3 * expected:
+    # 4. Quiet compared with what is normal for this weekday and hour: once per quiet spell.
+    #    A spell ends with a normal reading, at closing time, or after a long gap.
+    expected = baseline_expected(baseline, now) if open_now else None
+    if not open_now:
+        state.quiet_last = None
+    elif expected is not None and obs.orders_today is not None:
+        quiet = obs.orders_today < QUIET_SHARE * expected
+        if quiet and (state.quiet_last is None or now - state.quiet_last > QUIET_EPISODE_GAP):
             alerts.append(Alert("info", "quiet",
-                                f"{obs.platform}: {obs.orders_today} orders so far, usually about {expected} by now."))
+                                f"{obs.platform}: {obs.orders_today} orders so far, usually about {expected:g} by now."))
+        state.quiet_last = now if quiet else None
     return alerts
 
 
-def _redact(obs: Observation) -> dict:
-    d = asdict(obs)
-    if d.get("store_id"):
-        d["store_id"] = "…" + d["store_id"][-4:]
-    d["paused_items"] = sorted(d["paused_items"])
-    return d
-
-
 class AuditLog:
-    """Append-only JSON Lines log: every check is recorded, including failed ones.
+    """Append-only JSON Lines log of every check, including failed ones.
 
-    Store IDs are shortened so the log can be shared for debugging.
+    A rejected reading (signed out, unreadable, another store) is logged as a
+    reason code only, so another venue's data never lands in this log. Verified
+    readings keep operational data, so keep the log private (it's gitignored).
     """
 
     def __init__(self, path: Path):
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
 
-    def write(self, at: datetime, obs: Observation, alerts: list[Alert]) -> None:
-        rec = {"at": at.isoformat(), "observation": _redact(obs),
-               "alerts": [asdict(a) for a in alerts]}
+    def write(self, at: datetime, obs: Observation, alerts: list[Alert], ws: dict | None = None) -> None:
+        ok = ws is not None and verified(obs, ws)
+        rec: dict = {"at": at.isoformat(), "platform": obs.platform, "verified": ok,
+                     "alerts": [a.code for a in alerts]}
+        if ok:
+            o = asdict(obs)
+            o["store_id"] = "…" + (obs.store_id or "")[-4:]
+            rec["observation"] = o
+            rec["fixes"] = [asdict(a.fix) for a in alerts if a.fix]
+        else:
+            rec["reason"] = obs.reason or (alerts[0].code if alerts else "not_verified")
         with self.path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-

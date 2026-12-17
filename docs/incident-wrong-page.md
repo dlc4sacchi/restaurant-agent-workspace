@@ -18,7 +18,7 @@ No account was compromised, but it showed the setup was trusting two things it s
 5. **Stop, don't fix.** If anything doesn't match, the agent stops and asks. It never switches Pages to make a mismatch work.
 6. **The owner sees a preview and says yes.** Nothing is published without it.
 
-`tools/preflight.py` encodes steps 2, 4 and 5 for a text capture of the page (see `capture-format.md`). `tests/test_preflight.py::test_wrong_page_stops` runs it on a synthetic reconstruction of the incident, not a recording of it. The other tests cover the ways the check could still pass by mistake: a missing or second Page ID, the right name with the wrong ID, a disclosure or platform named only in the caption, and an empty field.
+`tools/preflight.py` encodes steps 2, 4 and 5 for a text capture of the page (see `capture-format.md`). `tests/test_preflight.py::test_wrong_page_stops` runs it on a synthetic reconstruction of the incident, not a recording of it. Other tests cover ways the check was found to pass by mistake, such as a missing or second Page ID, the right name with the wrong ID, a disclosure or platform named only in the caption, and an empty field. That list comes from people trying to break it, so it isn't complete.
 
 ## Later traps that became checks
 
