@@ -213,7 +213,7 @@ def check_phone(fields: dict, ws: dict) -> Check:
     if len(fields.get("Phone number", [])) > 1:
         return Check("phone", False, "'Phone number' appears more than once; the page is ambiguous")
     vals = fields.get("Phone number", []) + fields.get("Dials", [])
-    if any(not re.fullmatch(r"\+?[\d \-]+", v) for v in vals):
+    if any(not re.fullmatch(r"\+?[\d \-]+", v) or len(re.sub(r"\D", "", v)) < 6 for v in vals):
         return Check("phone", False, "a phone field is empty or not a number; Meta can clear it after a media swap")
     wrong = sum(1 for v in vals if re.sub(r"\D", "", v) != expected)
     if wrong:
@@ -261,6 +261,8 @@ def validate_workspace(ws: object, kind: str) -> None:
         v = sec.get(key) if isinstance(sec, dict) else None
         if not isinstance(v, str) or not v.strip():
             raise ConfigError(f"workspace is missing {section}.{key}")
+    if kind == "call_ad" and not re.fullmatch(r"\+\d{8,15}", ws["restaurant"]["phone_e164"]):
+        raise ConfigError("restaurant.phone_e164 must be a full number like +48123456789")
 
 
 def run(text: str, ws: dict, kind: str, ai_generated: bool, destinations: list[str]) -> list[Check]:

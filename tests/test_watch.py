@@ -381,6 +381,48 @@ class Replay(unittest.TestCase):
             with self.assertRaises(ValueError):
                 run_replay([("2026-11-20T18-00", DASH)], [], bad)
 
+    def outage_at_18_06(self, incidents):
+        return run_replay([("2026-11-20T18-00", DASH), ("2026-11-20T18-06", OFFLINE_ONLY),
+                           ("2026-11-20T18-15", OFFLINE_ONLY)], window("18:00", "18:15", incidents))
+
+    def test_staff_entry_before_or_after_the_alert_uses_it_once(self):
+        for logged in ("18:05", "18:10"):
+            r = self.outage_at_18_06([(logged, "store_offline")])
+            self.assertEqual((r["caught_by_next_check"], r["false_alerts"]), (1, []), logged)
+
+    def test_two_staff_entries_cannot_share_one_alert(self):
+        r = self.outage_at_18_06([("18:05", "store_offline"), ("18:10", "store_offline")])
+        self.assertEqual((r["caught_by_next_check"], len(r["missed"]), r["false_alerts"]), (1, 1, []))
+
+    def test_scheduled_alert_logged_later_by_staff_is_not_also_false(self):
+        r = run_replay([("2026-11-20T18-00", OFFLINE_ONLY), ("2026-11-20T18-15", OFFLINE_ONLY)],
+                       window("18:00", "18:15", [("18:03", "store_offline")]))
+        self.assertEqual((r["caught_by_next_check"], r["false_alerts"]), (1, []))
+
+    def test_pre_window_alert_still_active_credits_one_entry_only(self):
+        r = run_replay([("2026-11-20T17-45", OFFLINE_ONLY), ("2026-11-20T18-00", OFFLINE_ONLY)],
+                       window("18:00", "18:00", [("18:00", "store_offline"), ("18:00", "store_offline")]))
+        self.assertEqual((r["caught_by_next_check"], len(r["missed"])), (1, 1))
+
+    def test_named_and_generic_entries_share_a_two_item_alert_in_any_order(self):
+        two = PAUSED.replace("items (1)", "items (2)").rstrip() + "\n- Soup"
+        entries = [("18:05", "items_paused"), ("18:10", "items_paused", {"item": "Soup"})]
+        for log in (entries, entries[::-1]):
+            r = run_replay([("2026-11-20T18-00", DASH), ("2026-11-20T18-15", two)], window("18:00", "18:15", log))
+            self.assertEqual((r["caught_by_next_check"], r["missed"]), (2, []))
+
+    def test_matching_does_not_depend_on_hash_seed(self):
+        import os, sys
+        code = ("from tests.test_watch import *\n"
+                "two = PAUSED.replace('items (1)', 'items (2)').rstrip() + '\\n- Soup'\n"
+                "r = run_replay([('2026-11-20T18-00', DASH), ('2026-11-20T18-15', two)],"
+                " window('18:00', '18:15', [('18:05', 'items_paused'), ('18:10', 'items_paused', {'item': 'Soup'})]))\n"
+                "print(r['caught_by_next_check'], r['missed'])")
+        results = {subprocess.run([sys.executable, "-B", "-c", code], cwd=ROOT, capture_output=True, text=True,
+                                  env={**os.environ, "PYTHONHASHSEED": str(seed)}).stdout.strip()
+                   for seed in range(10)}
+        self.assertEqual(results, {"2 []"})
+
     def test_bad_folders_raise(self):
         with self.assertRaises(FileNotFoundError):
             replay(Path("/nonexistent/folder"), WS)

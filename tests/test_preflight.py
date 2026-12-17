@@ -211,6 +211,15 @@ class StrictFormat(unittest.TestCase):
     def test_repeated_field_stops_even_with_the_same_value(self):
         self.assertFalse(go(POST + "\nPage ID: 100000000000001"))
 
+    def test_dashes_are_not_a_phone_number(self):
+        self.assertFalse(checks(CALL.replace("+48 000 000 000", "---"), "call_ad")["phone"].ok)
+
+    def test_placeholder_restaurant_phone_is_bad_config(self):
+        bad = copy.deepcopy(WS)
+        bad["restaurant"]["phone_e164"] = "TBD"
+        with self.assertRaises(ConfigError):
+            run(CALL.replace("+48 000 000 000", "---"), bad, "call_ad", True, ["Facebook", "Instagram"])
+
 
 class Diagnostics(unittest.TestCase):
     FOREIGN = ("Other Restaurant", "999111222333444", "@other.handle", "000000000000777", "Unrelated Ad")

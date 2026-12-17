@@ -16,6 +16,7 @@ Ad account: Example Kebab – Warszawa (PLN) · 000000000000001   # ads only: ex
 Call to action: Call now               # call ads: must equal meta.call_to_action
 Phone number: +48 000 000 000          # call ads: editor field
 Dials: +48 000 000 000                 # call ads: required, from the preview; every phone shown must match
+                                       # (restaurant.phone_e164 must be a full +country number)
 [x] AI-generated                       # the checkbox state, on its own line
 Placements: Facebook, Instagram        # or a line with only platform names
 Caption: "Friday special"              # JSON-quoted, one line, never used for any check

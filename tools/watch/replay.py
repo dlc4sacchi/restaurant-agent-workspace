@@ -25,8 +25,12 @@ Time rules (all local time; "within" includes the end point):
   that check, or if that check still showed the problem and the owner had
   already been alerted about it before the incident time. A matching alert
   within 60 minutes after the next check is "late"; none is "missed".
-- Each alert matches one incident per item it names; on-time matches are made
-  before late ones.
+- Each alert can credit one incident per item it names, by whichever rule
+  applies, so no alert counts twice. On-time matches are made before late
+  ones, incidents naming an item before generic ones, and earlier incidents
+  first; each takes the earliest unused alert. The result doesn't depend on
+  input order or hashing.
+- An alert in the window that credits no incident is a false alert.
 - Incidents outside [from, to] are not scored. A store_offline or quiet
   incident while the restaurant is closed is not scored either: closed is
   expected.
@@ -43,8 +47,8 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from .core import (INCIDENT_CODES, AuditLog, WatchState, baseline_expected, evaluate, is_open, local_time,
-                   validate_baseline, verified)
+from .core import (INCIDENT_CODES, AuditLog, WatchState, baseline_expected, closed_between, evaluate, is_open,
+                   local_time, validate_baseline, verified)
 from .wolt import WoltAdapter
 
 ADAPTERS = {"wolt": WoltAdapter}
@@ -128,7 +132,11 @@ def replay(folder: Path, ws: dict, platform: str = "wolt", baseline: dict | None
         raise ValueError(f"no captures in {folder} and no staff-log window to score against")
 
     state = WatchState()
-    first_alert: dict[tuple[str, str | None], datetime] = {}   # active problem -> when the owner was told
+    # Evidence units: one per alert per item it names (or one, if it names none).
+    # Every way of crediting an incident consumes a unit, so no alert counts twice.
+    units: list[dict] = []
+    told: dict[tuple[str, str | None], int] = {}   # active problem -> unit of the first alert this opening
+    last_open: datetime | None = None
     on_time: dict[datetime, dict] = {}
     runs, duplicates, late_runs = [], [], []
     for at, name, text in snaps:
@@ -141,20 +149,28 @@ def replay(folder: Path, ws: dict, platform: str = "wolt", baseline: dict | None
         if audit:
             audit.write(at, obs, alerts, ws)
         ok = verified(obs, ws)
+        run = {"at": at, "verified": ok, "alerts": alerts, "units": [], "known": {},
+               "reason": alerts[0].code if not ok and alerts else ""}
+        for a in alerts:
+            if a.code in INCIDENT_CODES:
+                for subject in sorted(a.subjects) or [None]:
+                    run["units"].append(len(units))
+                    units.append({"at": at, "code": a.code, "subject": subject})
         if ok and is_open(ws, at):
+            if last_open is not None and closed_between(ws, last_open, at):
+                told = {}               # each opening starts fresh, like the watch itself
+            last_open = at
             active = {("items_paused", i) for i in obs.paused_items}
             if obs.store_status in ("offline", "paused"):
                 active.add(("store_offline", None))
             if state.quiet_last == at:
                 active.add(("quiet", None))
-            for a in alerts:
-                for subject in a.subjects or [None]:
-                    first_alert.setdefault((a.code, subject), at)
-            first_alert = {k: v for k, v in first_alert.items() if k in active}
+            for u in run["units"]:
+                told.setdefault((units[u]["code"], units[u]["subject"]), u)
+            told = {k: v for k, v in told.items() if k in active}
+            run["known"] = dict(told)
         elif ok:
-            first_alert = {}
-        run = {"at": at, "verified": ok, "alerts": alerts, "known": dict(first_alert) if ok else {},
-               "reason": alerts[0].code if not ok and alerts else ""}
+            told = {}
         runs.append(run)
         if at - slot <= GRACE:
             on_time[slot] = run
@@ -163,11 +179,11 @@ def replay(folder: Path, ws: dict, platform: str = "wolt", baseline: dict | None
 
     start = (log or {}).get("from") or _floor(snaps[0][0])
     end = (log or {}).get("to") or _floor(snaps[-1][0])
-    return score(runs, on_time, ws, start, end, log, baseline, duplicates, late_runs)
+    return score(runs, units, on_time, ws, start, end, log, baseline, duplicates, late_runs)
 
 
-def score(runs: list[dict], on_time: dict, ws: dict, start: datetime, end: datetime, log: dict | None,
-          baseline: dict | None, duplicates: list[str], late_runs: list[str]) -> dict:
+def score(runs: list[dict], units: list[dict], on_time: dict, ws: dict, start: datetime, end: datetime,
+          log: dict | None, baseline: dict | None, duplicates: list[str], late_runs: list[str]) -> dict:
     expected, t = [], start
     while t <= end:
         if is_open(ws, t):
@@ -177,10 +193,10 @@ def score(runs: list[dict], on_time: dict, ws: dict, start: datetime, end: datet
     missing = [s for s in expected if s not in on_time]
     failed = [(s, on_time[s]["reason"]) for s in expected if s in on_time and not on_time[s]["verified"]]
 
-    in_window = [(r["at"], a) for r in runs if start <= r["at"] <= end + GRACE for a in r["alerts"]]
+    window_runs = [r for r in runs if start <= r["at"] <= end + GRACE]
     rep = {
         "window": [start.isoformat(), end.isoformat()],
-        "checks": sum(1 for r in runs if start <= r["at"] <= end + GRACE),
+        "checks": len(window_runs),
         "scheduled_open_checks": len(expected),
         "verified_open_checks": len(ok),
         "readable_share": len(ok) / len(expected) if expected else 0.0,
@@ -188,7 +204,8 @@ def score(runs: list[dict], on_time: dict, ws: dict, start: datetime, end: datet
         "failed_checks": [f"{s.isoformat()} {why}" for s, why in failed],
         "duplicates": duplicates,
         "late_runs": late_runs,
-        "alerts": [(at.isoformat(), a.code, a.message, a.fix.action if a.fix else None) for at, a in in_window],
+        "alerts": [(r["at"].isoformat(), a.code, a.message, a.fix.action if a.fix else None)
+                   for r in window_runs for a in r["alerts"]],
         "ground_truth": log is not None,
     }
     if log is None:
@@ -210,48 +227,44 @@ def score(runs: list[dict], on_time: dict, ws: dict, start: datetime, end: datet
             continue
         scored.append((inc, label, nxt))
 
-    # Each alert can be used once per item it names (or once, if it names none).
-    capacity = [set(a.subjects) if a.subjects else {None} for _, a in in_window]
-    original = [len(c) for c in capacity]
+    used: set[int] = set()
 
-    def take(inc, lo, hi) -> bool:
-        for k, (at, a) in enumerate(in_window):
-            if a.code != inc["code"] or not lo <= at <= hi:
-                continue
-            item = inc.get("item")
-            if item is not None and item in capacity[k]:
-                capacity[k].discard(item)
-                return True
-            if item is None and capacity[k]:
-                capacity[k].pop()
-                return True
-        return False
+    def fits(inc, u) -> bool:
+        return (u not in used and units[u]["code"] == inc["code"]
+                and inc.get("item") in (None, units[u]["subject"]))
 
-    used_known: set = set()
-
-    def already_known(inc, nxt) -> bool:
+    def on_time_units(inc, nxt) -> list[int]:
+        """Alerts from the incident to the next check, then alerts sent earlier that the next check still shows."""
+        direct = [u for u in range(len(units))
+                  if fits(inc, u) and inc["at"] <= units[u]["at"] <= min(nxt, end) + GRACE]
         run = on_time.get(nxt)
-        if not run:
-            return False
-        for (code, item), told in run["known"].items():
-            key = (nxt, code, item)
-            if (code == inc["code"] and inc.get("item") in (None, item) and told < inc["at"]
-                    and key not in used_known):
-                used_known.add(key)
-                return True
-        return False
+        earlier = [u for (code, item), u in sorted(run["known"].items(), key=lambda kv: kv[1])
+                   if fits(inc, u) and units[u]["at"] < inc["at"]] if run and run["verified"] else []
+        return direct + earlier
 
+    def late_units(inc, nxt) -> list[int]:
+        return [u for u in range(len(units))
+                if fits(inc, u) and nxt + GRACE < units[u]["at"] <= min(nxt + LATE_LIMIT, end + GRACE)]
+
+    # Deterministic order: on-time before late; within each, incidents naming an item before generic
+    # ones; then by time and log order. Each incident takes its earliest unused unit.
+    order = sorted(range(len(scored)), key=lambda n: ("item" not in scored[n][0], scored[n][0]["at"], n))
     outcome: dict[int, str] = {}
-    for n, (inc, _, nxt) in enumerate(scored):                 # on time first
-        if nxt is not None and (take(inc, inc["at"], nxt + GRACE) or already_known(inc, nxt)):
-            outcome[n] = "caught"
-    for n, (inc, _, nxt) in enumerate(scored):                 # then late, within a limit
-        if n not in outcome:
-            late = nxt is not None and take(inc, inc["at"], nxt + LATE_LIMIT)
-            outcome[n] = "late" if late else "missed"
+    for kind, candidates in (("caught", on_time_units), ("late", late_units)):
+        for n in order:
+            inc, _, nxt = scored[n]
+            if n in outcome or nxt is None:
+                continue
+            found = candidates(inc, nxt)
+            if found:
+                used.add(found[0])
+                outcome[n] = kind
+    for n in range(len(scored)):
+        outcome.setdefault(n, "missed")
 
-    false_alerts = [f"{a.code} @ {at.isoformat()}" for k, (at, a) in enumerate(in_window)
-                    if a.code in INCIDENT_CODES and len(capacity[k]) == original[k]]
+    false_alerts = [f"{a.code} @ {r['at'].isoformat()}" for r in window_runs for a in r["alerts"]
+                    if a.code in INCIDENT_CODES and not any(
+                        u in used for u in r["units"] if units[u]["code"] == a.code)]
     rep.update(incidents=len(scored),
                caught_by_next_check=sum(1 for v in outcome.values() if v == "caught"),
                caught_late=[scored[n][1] for n, v in sorted(outcome.items()) if v == "late"],
