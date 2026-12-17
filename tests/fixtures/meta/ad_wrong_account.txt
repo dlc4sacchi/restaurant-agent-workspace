@@ -1,5 +1,6 @@
 Ad Centre
 Facebook Page: Example Kebab
+Page ID: 100000000000001
 Ad account: Unrelated Ad Account (PLN) · 000000000000777
 Dials: +48 000 000 000
 [x] AI-generated

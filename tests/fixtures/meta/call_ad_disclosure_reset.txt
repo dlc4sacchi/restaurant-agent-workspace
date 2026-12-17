@@ -1,7 +1,9 @@
 Ad preview
 Facebook Page: Example Kebab
+Page ID: 100000000000001
 Ad account: Example Kebab – Warszawa (PLN) · 000000000000001
 Call to action: Call now
 Dials: +48 000 000 000
 [ ] AI-generated
 Facebook  Instagram
+Instagram account: @example.kebab.demo

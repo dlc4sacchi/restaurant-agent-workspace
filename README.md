@@ -1,29 +1,29 @@
 # Restaurant agent workspace
 
-A template for running a small restaurant's online side with coding agents: social posts, Meta and Google ads, menu prices and delivery-app listings. Each restaurant gets its own folder, its own rules and its own skills, so an agent working for one restaurant can't wander into another's accounts.
+These are sanitized versions of the workspace rules I use with restaurant clients. I wrote the Python checks for this sample and tested them on synthetic text. They return a preview recommendation and replay alerts offline. Browser capture, scheduling, owner approval and publication happen outside this repository.
 
-I run the online side of three Warsaw restaurants this way, with Claude Code and Codex driving a real signed-in browser. Those workspaces are private because they contain account IDs, prices and owner details. This repo is a cleaned-up copy of the structure and rules, with the real names, IDs, prices, phone numbers and logins removed. The `tools/` folder is new: it turns checks my agents follow as written rules into code that can be tested.
+I run the online side of three Warsaw restaurants (social posts, Meta and Google ads, menu prices and delivery-app listings) with Claude Code and Codex driving a real signed-in browser. Each restaurant has its own private workspace with account IDs, prices and owner details. This repo copies their structure, rules, skills and learnings with real names, IDs, prices, phone numbers, dates and logins removed. The `tools/` folder is new: it turns rules my agents follow as written instructions into code with tests.
 
 ## What's in it
 
 | Path | What it is |
 |---|---|
 | `AGENTS.md` | Instructions every agent reads first: folder layout, identity rules, what needs the owner's approval. `CLAUDE.md` points here. |
-| `workspace.example.json` | The one place that says which Page, ad account, Instagram and delivery stores belong to this restaurant. Copy to `workspace.json` (gitignored). |
+| `workspace.example.json` | The one place that says which Page, ad account, Instagram account and delivery stores belong to this restaurant. Copy to `workspace.json` (gitignored). |
 | `skills/` | Project skills for browser work, Meta ads and posting, and the delivery watch. Symlink into `.claude/skills`, `.codex/skills`, `.cursor/skills` and `.opencode/skills` so every agent tool reads the same files. |
-| `browser/` | `sites.example.md` lists the exact dashboard URLs. `learnings.md` is where agents write down traps they hit, dated, one line each, and read them before the next run. |
-| `brandkit/`, `prices/`, `final/` | Brand rules, in-store and delivery prices, and approved, published work with trackers. |
-| `tools/preflight.py` | Pre-publish check. Reads the composer or ad preview as page text and stops unless the Page, ad account, phone number, AI disclosure and destinations are all correct. |
-| `tools/watch/` | A read-only delivery dashboard watch (Wolt first), with a replay runner that scores it against a staff incident log. |
-| `docs/` | The incident that started this and the checks that came out of it. |
+| `browser/` | `sites.example.md` lists the exact dashboard URLs. `learnings.md` is where agents write down traps, one line each, and read them before the next run. |
+| `brandkit/`, `prices/`, `final/` | Brand rules, in-store and delivery prices, and approved, published work with trackers. Only the `*.example.*` files are tracked. |
+| `tools/preflight.py` | Pre-publish check on a text capture of the composer or ad preview: Page name and ID, Instagram account, ad account, every phone number shown, AI disclosure and exact placements. |
+| `tools/watch/` | A read-only delivery dashboard watch (Wolt first) and a replay runner that scores it per scheduled check against a staff incident log. |
+| `docs/` | The capture format the tools expect, and the incident that started this. |
 
 ## Why it's built like this
 
-One Meta login manages the Pages of several restaurants. Early on, an agent posted one restaurant's post on another restaurant's Page. The fix was to stop trusting the screen and the agent's memory:
+One Meta login manages the Pages of several restaurants. Early on, an agent posted one restaurant's post on another restaurant's Page. The changes since then:
 
-1. **One workspace per restaurant.** Separate folders, rules and skills. A task for the wrong brand stops and is routed to its own workspace.
-2. **Identity from config, checked on the page.** The agent compares the Page name and ID, ad account ID and phone number in the page text with `workspace.json` before and right before any write. A mismatch means stop, never "switch Pages to make it work".
-3. **Learnings become checks.** Every trap goes into `browser/learnings.md` (for example: Meta's ad editor clears the phone number after a media swap; the media wizard can untick the AI disclosure; Ad Centre can default to an unrelated ad account). Repeated traps become a line in `preflight.py`.
+1. **One workspace per restaurant.** Separate folders, rules and skills. A task for another brand stops and moves to that brand's workspace. This is a convention the agents follow, not a technical boundary: the shared login can still reach every Page, which is why the checks below exist.
+2. **Identity from config, checked on the page.** Before and right before any write, the agent compares the Page name and ID, Instagram account, ad account and phone number on the page with `workspace.json`. A mismatch means stop, never "switch Pages to make it work".
+3. **Learnings become checks.** Every trap goes into `browser/learnings.md` (Meta's ad editor clearing the phone number after a media swap, the media wizard unticking the AI disclosure, Ad Centre defaulting to an unrelated ad account). Traps that repeat become a check in `preflight.py` with a test.
 4. **The owner approves every write.** Reading, reporting and drafts run freely. Publishing, scheduling, replying, ads, budgets, prices, menus and hours wait for an explicit yes. Logins, passwords, 2FA, billing and payouts are never touched.
 
 ## Try it
@@ -33,40 +33,53 @@ Needs Python 3.10+ and nothing else.
 ```sh
 python3 -m unittest discover -s tests -t .
 
-# The wrong-page incident, replayed: exits 1 and says why
+# The wrong-page incident as a synthetic capture: exits 1 and says why
 python3 tools/preflight.py --workspace workspace.example.json --kind post \
-  --ai-generated --dest Facebook --dest Instagram tests/fixtures/meta/post_wrong_page.txt
+  --ai-generated yes --dest Facebook --dest Instagram tests/fixtures/meta/post_wrong_page.txt
 
-# A Friday evening on Wolt: paused item, offline tablet, expired login, 2FA prompt, closing time
+# A synthetic Friday evening on Wolt: paused item, offline tablet, expired login, 2FA prompt
 python3 -m tools.watch.replay tests/fixtures/wolt --workspace workspace.example.json
 ```
 
 Replay output:
 
 ```
-2026-11-20T18:15:00  items_paused   wolt: newly unavailable: Falafel wrap.  [proposed, needs owner yes: unpause_items]
+2026-11-20T18:15:00  items_paused   wolt: unavailable: Falafel wrap.  [proposed, needs owner yes: unpause_items]
 2026-11-20T18:30:00  store_offline  wolt: store is offline during opening hours.  [proposed, needs owner yes: set_store_online]
 2026-11-20T18:45:00  login_expired  wolt: signed out. Checks are paused until the owner signs in again.
 2026-11-20T19:00:00  needs_2fa      wolt: asking for a verification code. Only the owner can enter it.
+2026-11-20T19:15:00  back_online    wolt: store is online again.
 
-checks: 7  readable: 71%  incidents caught by next check: 2/2  false alerts: 0
+scheduled checks in opening hours: 6  verified readings: 4 (67%)  missing: 0  failed: 2
+FAILED  2026-11-20T18:45:00 expired login form present
+FAILED  2026-11-20T19:00:00 2fa verification code form
+incidents caught by next check: 2/2  late: 0  missed: 0  not evaluable: 0  false alerts: 0
 ```
 
-The fixtures are synthetic page text shaped like the real dashboards, not recordings of a real store.
+The captures and the incident log in `tests/fixtures/` were written for these tests. They are not recordings of a real store, so the numbers above only show that the scoring works.
+
+## How the scoring works
+
+- Every 15-minute slot in opening hours is a scheduled check. A missing capture, an expired login, a 2FA prompt, a half-loaded page or the wrong store counts as a failed check.
+- Two captures in one slot count once. Checks after closing don't count.
+- Each alert can match one staff-logged incident. An alert by the next check is "caught", a later one is "late", none is "missed".
+- Restaurant alerts that no incident explains are false alerts. Failed checks are reported separately, not as false alerts.
+- Without a staff log, recall and false alerts are not evaluated. Without an order baseline, quiet periods are "not evaluable" rather than passes.
 
 ## Status and limits
 
-- The workspace structure, rules, skills and learnings format are what I use day to day. The tools are a first version written for this template.
-- The Wolt adapter reads page text with labelled lines. Real dashboards change, so label patterns live in one table in `tools/watch/wolt.py`.
-- The watch only proposes fixes. Nothing in this repo clicks, publishes or spends.
-- Only Wolt has an adapter so far. Uber Eats, Pyszne, Glovo and Bolt Food would each need one. Logging, alerting and approval are shared.
+- The structure, rules, skills and learnings format are what I use day to day. The tools are a first version written for this template and haven't been run against live dashboards yet.
+- The checks are only as good as the capture. An agent that copies the wrong value into the capture file defeats them, so the owner still sees the real preview before approving.
+- Credentials, browser capture, scheduling, alert delivery and the approval step live outside this repo.
+- Only Wolt has an adapter. Uber Eats, Pyszne, Glovo and Bolt Food would each need one; logging, alerts and scoring are shared.
+- Dashboard labels change. They live in one table in `tools/watch/wolt.py`.
 
 ## Using it for your own restaurant
 
 1. Copy the repo and fill in `workspace.json` from the example.
 2. Replace the placeholders in `AGENTS.md`, `browser/sites.example.md` (rename to `sites.md`) and `brandkit/README.md`.
 3. Symlink `skills/` into each agent tool's skills folder.
-4. Keep credentials out of the repo. Each tool loads its own secrets file from outside the workspace.
+4. Keep credentials, captures, audit logs and incident logs out of the repo. `.gitignore` covers the default paths.
 
 ## License
 

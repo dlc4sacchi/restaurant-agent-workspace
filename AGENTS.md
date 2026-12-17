@@ -23,7 +23,7 @@ The same Facebook login manages the Pages of other restaurants. That is how a po
 - **Verify the active Page before any interaction, and again immediately before** publishing, scheduling, replying, commenting, messaging or editing. In the composer, the "Post to" field must read this restaurant's name.
 - Open Business Suite with the Page's `asset_id` in the URL so the Page is pinned. Check again after every redirect.
 - For ads, verify the **ad account** and the **Page and Instagram identity on the ad** separately. An object ID can belong to another account even when the account filter looks right.
-- Run `python3 tools/preflight.py` on the page text before showing a preview to the owner. If it says STOP, don't publish.
+- Run `python3 tools/preflight.py` on a capture of the page text before showing a preview to the owner. If it says STOP, don't publish. A GO is not approval.
 - If a task is for a different restaurant, stop and route it to that restaurant's own workspace.
 
 ## Approval
@@ -40,6 +40,6 @@ The same Facebook login manages the Pages of other restaurants. That is how a po
 
 ## After the task
 
-- Append a dated one-line note to `browser/learnings.md` when you learn something the next agent needs (a trap, a faster path, a UI change).
+- Append a dated one-line note (no IDs, phone numbers or customer details) to `browser/learnings.md` when you learn something the next agent needs (a trap, a faster path, a UI change).
 - Suggest changes to `sites.md` in your final message instead of editing it.
 - If a trap repeats, propose a check for `tools/preflight.py`.

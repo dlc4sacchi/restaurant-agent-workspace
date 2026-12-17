@@ -6,3 +6,16 @@ temp/
 __pycache__/
 *.pyc
 audit*.jsonl
+
+# Private restaurant data: only the *.example.* files are public
+/prices/*.json
+!/prices/*.example.json
+/final/**/*.json
+!/final/**/*.example.json
+/brandkit/*.json
+!/brandkit/*.example.json
+/captures/
+/snapshots/
+/logs/
+*.jsonl
+/incidents*.json

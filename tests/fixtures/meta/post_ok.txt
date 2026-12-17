@@ -2,6 +2,7 @@ Create post
 Post to: Example Kebab
 Page ID: 100000000000001
 Facebook  Instagram
+Instagram account: @example.kebab.demo
 Caption: Friday special, two wraps and fries
 [x] AI-generated
 Preview

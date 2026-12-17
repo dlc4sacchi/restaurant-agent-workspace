@@ -11,9 +11,10 @@
     "business_id": "000000000000000",
     "page_name": "Example Kebab",
     "page_id": "100000000000001",
-    "instagram_username": "examplekebab",
+    "instagram_username": "example.kebab.demo",
     "instagram_user_id": "17800000000000001",
-    "ad_account_id": "act_000000000000001"
+    "ad_account_id": "act_000000000000001",
+    "ad_account_name": "Example Kebab – Warszawa"
   },
   "google": {
     "ads_customer_id": "000-000-0000",

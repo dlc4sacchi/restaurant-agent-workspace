@@ -1,5 +1,6 @@
 Wolt Merchant
 Venue: Example Kebab
+Venue ID: wolt-store-id
 Store status: Online
 Orders today: 34
 Rating: 4.6

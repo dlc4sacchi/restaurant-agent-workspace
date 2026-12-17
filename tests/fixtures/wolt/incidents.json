@@ -1,4 +1,17 @@
-[
-  {"at": "2026-11-20T18:10", "code": "items_paused", "note": "Kitchen ran out of falafel and paused the item on the tablet."},
-  {"at": "2026-11-20T18:25", "code": "store_offline", "note": "Tablet lost Wi-Fi; store went offline on Wolt."}
-]
+{
+  "$comment": "Synthetic staff log for the synthetic captures in this folder. The watch never writes here.",
+  "from": "2026-11-20T18:00",
+  "to": "2026-11-20T19:15",
+  "incidents": [
+    {
+      "at": "2026-11-20T18:10",
+      "code": "items_paused",
+      "note": "Kitchen ran out of falafel and paused the item on the tablet."
+    },
+    {
+      "at": "2026-11-20T18:25",
+      "code": "store_offline",
+      "note": "Tablet lost Wi-Fi; store went offline on Wolt."
+    }
+  ]
+}

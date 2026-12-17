@@ -19,14 +19,14 @@ Read them from `workspace.json` → `meta`: business ID, Page name and ID, Insta
 4. For call ads, after any media swap, check the phone number and country code again. The editor can clear both.
 5. After choosing media, check the AI disclosure again. The media wizard can reset it.
 6. The Ad Centre can default to an unrelated ad account even when the Page preview is right. Check the account, not the preview.
-7. Run `tools/preflight.py --kind ad` or `--kind call_ad` on the preview's page text. Show the owner the preview only after it passes.
+7. Write the preview's page text into a capture file (`docs/capture-format.md`) and run `tools/preflight.py --kind ad` or `--kind call_ad` with `--ai-generated yes|no` and one `--dest` per placement the owner asked for. A STOP means don't continue. A GO means show the owner the preview; it is not approval.
 
 ## Organic posts
 
 1. Open Business Suite with the Page's `asset_id` pinned. Check the business and Page selector after every redirect. If it lands on another restaurant, stop.
 2. In the composer, verify "Post to" and only the destinations the owner asked for. A linked Instagram account doesn't mean "post to both".
 3. For cross-posts, check each platform's preview, date and time separately, then check both badges in Planner after publishing.
-4. Run `tools/preflight.py --kind post` on the composer text.
+4. Write the composer's page text into a capture file and run `tools/preflight.py --kind post` with the same flags. A GO only means the owner sees the preview next.
 
 ## Approval
 
