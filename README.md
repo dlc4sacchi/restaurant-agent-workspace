@@ -1,8 +1,8 @@
 # Restaurant agent workspace
 
-These are sanitized versions of the workspace rules I use with restaurant clients. I wrote the Python checks for this sample and tested them on synthetic text. They return a preview recommendation and replay alerts offline. Browser capture, scheduling, owner approval and publication happen outside this repository.
+A template for letting AI agents run a restaurant's online side without posting to the wrong Page, spending money or changing prices unless the owner says yes.
 
-I run the online side of three Warsaw restaurants (social posts, Meta and Google ads, menu prices and delivery-app listings) with Claude Code and Codex driving a real signed-in browser. Each restaurant has its own private workspace with account IDs, prices and owner details. This repo copies their structure, rules, skills and learnings with real names, IDs, prices, phone numbers, dates and logins removed. The `tools/` folder is new: it turns rules my agents follow as written instructions into code with tests.
+I run the online side of three Warsaw restaurants (social posts, Meta and Google ads, menu prices and delivery-app listings) with Claude Code and Codex driving a real signed-in browser. Each restaurant has its own private workspace with account IDs, prices and owner details. This repo copies their structure, rules, skills and learnings with real names, IDs, prices, phone numbers, dates and logins removed. The `tools/` folder is new: it turns rules my agents follow as written instructions into code, tested on synthetic data only.
 
 ![Demo: preflight stops on the wrong Page, passes on the right one, stops on a reset AI disclosure; then the Wolt replay and the test suite](docs/demo/demo.gif)
 
@@ -60,19 +60,7 @@ FAILED  2026-11-20T19:00:00 needs_2fa
 incidents caught by next check: 2/2  late: 0  missed: 0  not evaluable: 0  false alerts: 0
 ```
 
-The captures and the incident log in `tests/fixtures/` were written for these tests. They are not recordings of a real store, so the numbers above only show that the scoring works.
-
-## How the scoring works
-
-The full rules are at the top of `tools/watch/replay.py`. In short:
-
-- Checks are scheduled every 15 minutes on the quarter hour, and only slots in opening hours inside the staff log's window count. A missing capture, one taken more than 5 minutes late, an expired login, a 2FA prompt, a half-loaded page or the wrong store counts as a failed check.
-- Two captures in one slot count once. Checks after closing don't count.
-- An incident's next check is the next scheduled check in opening hours, so a problem logged just before closing is scored at the first check of the next opening. It is "caught" if a matching alert (same code, same item when staff name one) came by that check, or if that check still showed the problem and the owner had already been told before staff logged it. A matching alert within an hour after the next check is "late"; none is "missed".
-- Each alert can credit one incident per item it names, whichever rule credits it, so no alert counts twice. On-time matches come first and incidents naming an item go before generic ones, so the result doesn't depend on input order. Restaurant alerts that credit no incident are false alerts. Failed checks are reported separately.
-- A store that's offline while closed isn't an incident. Each opening starts fresh, so anything still wrong at the first open check is reported again; within a day, an outage or quiet spell is one alert.
-- Without a staff log, recall and false alerts are not evaluated. A quiet incident in an hour the order baseline doesn't cover is "not evaluable" and left out of recall.
-- `tests/test_watch.py::Replay::test_complete_synthetic_week` checks the scoring on a synthetic week: 364 scheduled checks with 11 missing captures, 6 failed readings and 3 incidents (two caught on time, one late because the next capture was missing).
+The captures and the incident log in `tests/fixtures/` were written for these tests. They are not recordings of a real store, so the numbers above only show that the scoring works. [How the scoring works](docs/scoring.md) has the full rules.
 
 ## Status and limits
 
